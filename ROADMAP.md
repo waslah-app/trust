@@ -156,5 +156,5 @@
 ## 2026-12-21 — Dependency: `typescript` 5.9.3 → 7.1.2 (Dependabot #118)
 
 **Why:** TypeScript 7 changed the default `rootDir`; `tsc -p tests/browser` failed with TS6059 and `npm run build` with TS5011 (which broke the Compose smoke image build).
-**What:** explicit `rootDir` in `tsconfig.build.json` (`src`) and `tests/browser/tsconfig.json` (`../..`); nothing excluded, no strictness relaxed. Recorded in `docs/governance/DEPENDENCY_LOG.md`.
+**What:** explicit `rootDir` in `tsconfig.build.json` (`src`) and `tests/browser/tsconfig.json` (`../..`); nothing excluded, no strictness relaxed. Also closed a pre-existing gap: `tests/browser/tsconfig.json` now sets `exclude: []` (the inherited `exclude: ["tests/browser"]` made `typecheck -p tests/browser` skip every `*.spec.ts`), and `issue-36-device.spec.ts` types the CommonJS `jsqr` import explicitly (TS2349) instead of hiding it. Recorded in `docs/governance/DEPENDENCY_LOG.md`.
 **Proof:** locally on Node 26.15.1 and 20.20.2 `npm run typecheck` and `npm run build` pass; `npm run test:browser` 21 passed. Compose smoke and PostgreSQL checks are decided by CI on the PR.
