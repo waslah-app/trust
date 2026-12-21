@@ -158,3 +158,4 @@
 **Why:** patch release of the browser-test tooling; development-only, no runtime change.
 **What:** `package.json` and `package-lock.json` only. Recorded in `docs/governance/DEPENDENCY_LOG.md`.
 **Proof:** locally on Node 26.15.1 `npm run typecheck`, `npm run build` and `npm run test:browser` (21 passed) pass; CI decides the merge.
+- 2026-12-21 · #36 · عُيِّنَ `@skyosv10-art` مسؤولًا عن اختباراتِ الأجهزةِ الحقيقيّةِ وقارئِ الشاشة بقرارِ المالك، وأُضيفَت مصفوفةُ الجلساتِ S1–S4 (`docs/evidence/issue-36-device-matrix-20261221.md`). وثائقُ فقط؛ لم تُنفَّذ أيُّ جلسة، وكلُّ الخطواتِ NOT TESTED.
