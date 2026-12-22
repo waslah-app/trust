@@ -11,8 +11,13 @@
  * ينتمي إلى: tests/browser
  */
 import { expect, test, type Page } from "@playwright/test";
-import jsQR from "jsqr";
+import jsQRImport, { type QRCode } from "jsqr";
 import { PNG } from "pngjs";
+
+// jsqr يُصدِّر CommonJS؛ تحت NodeNext (TypeScript 7) يكون الاستيرادُ الافتراضيُّ هو الوحدةَ كلَّها في الأنواع،
+// وفي التشغيلِ قد يكونُ الدالّةَ نفسَها أو `.default`. نُعرّفُ التوقيعَ صراحةً بدلَ إخفاءِ الخطأ بـ any أو باستبعادِ الملف.
+type JsQR = (data: Uint8ClampedArray, width: number, height: number) => QRCode | null;
+const jsQR: JsQR = (jsQRImport as unknown as { default?: JsQR }).default ?? (jsQRImport as unknown as JsQR);
 
 async function enroll(page: Page, name: string): Promise<void> {
   await page.fill("#enroll-name", name);
