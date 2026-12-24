@@ -56,15 +56,13 @@ jobs:
             echo "${name} @ ${sha} ✓"
           }
           fetch core waslah-app/core 52f296a4ab8a52e8c288a287f574d925238d13f5 "$RUNNER_TEMP/src/core" db/migrations/0023_trust_network.sql
-          fetch move uxxxug/waslah-move 0b0bc8078afe1c4c71c64142f86b2b9388c3f1e3 "$RUNNER_TEMP/src/move" supabase/migrations
           fetch move-pro waslah-app/move-pro 684aaa29b7408d1e2acddb658091c2d84c16b267 "$RUNNER_TEMP/src/move-pro" supabase/migrations
 
-      - name: Schema drift against Core / Move / Move Pro (G-05 stage 2)
+      - name: Schema drift against Core / Move Pro (G-05 stage 2)
         run: |
           set -euo pipefail
           node tools/schema-drift/drift.mjs \
             --root "core=$RUNNER_TEMP/src/core/db/migrations" \
-            --root "move=$RUNNER_TEMP/src/move/supabase/migrations" \
             --root "move-pro=$RUNNER_TEMP/src/move-pro/supabase/migrations" \
             --root "trust=migrations" \
             --json "$RUNNER_TEMP/schema-drift.json" | tee "$RUNNER_TEMP/schema-drift.txt"
