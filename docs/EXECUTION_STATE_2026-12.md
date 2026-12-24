@@ -5,6 +5,17 @@
 > **مستوياتُ الجاهزيّة:** ENGINEERING COMPLETE / INTEGRATION VERIFIED / DEPLOYMENT VERIFIED / FIELD TRIAL READY / PRODUCTION READY.
 > **وسومُ الحالة:** VERIFIED / PARTIALLY VERIFIED / NOT VERIFIED / BLOCKED / FAILED.
 
+## ٠. إشعارُ حالةٍ مؤرَّخ (2026-12-24) — هذه الوثيقةُ لقطةٌ تاريخيّة
+
+كُتبت عندَ `main = 63717cc` وآخرُ تعديلٍ لها 2026-12-13؛ `main` الآن `92adfdf54c44bd9b3e24c5fc4428ccc080c9b428` (مقيس 2026-12-24).
+ما يلي يُصحّحُ الأقسامَ أدناه حيثُ تتعارض، ولا يحذفُها:
+
+- **W2: منفَّذة على main** — VERIFIED: الالتزامان `d4abf3a` (الخطوة 1) و`0b35963` (الخطوة 2): `persist-credentials: false` ولا `statuses: read` في `doc-gate.yml`. الفرعان `gate/trust-public-perms-pins1` و`gate/trust-public-perms2` مُتجاوَزان ولم يُحذفا.
+- **W3–W5 (TR-8/TR-9/TR-10):** الحالةُ المرجعيّةُ هي جدولُ `ROADMAP.md`: منفَّذةٌ ومختبَرةٌ على المخزنينِ وPostgreSQL حقيقيّ (وTR-10 ضدَّ CORE `e86dcbf`)، **غيرُ منشورة**، و**لا مزوّدَ SMS/بريد/KYC حقيقيّ** — NOT VERIFIED لأيِّ تسليمٍ حقيقيّ.
+- **W6 (الواجهة):** PARTIALLY VERIFIED — `web/` و`web/account/` موجودان على main (صفحةُ الحسابِ الأصيل، TR-4/TR-8)؛ واجهةُ المراجِعِ/المديرِ لقضايا التحقّقِ وPlaywright لها غيرُ مثبتة. الخطّة: (١) صفحةُ طابورِ القضايا للمراجِع فوقَ واجهاتِ TR-9 القائمة، (٢) صفحةُ قرارٍ بسببٍ إلزاميّ، (٣) اختباراتُ Playwright عربيّة RTL، (٤) لا ربطَ هويّاتٍ تلقائيّ — أيُّ تعارضٍ يُعرَضُ للمراجعةِ البشريّة.
+- **W7 (النشر والنسخ):** PARTIALLY VERIFIED في الشيفرة فقط — `Dockerfile` و`deploy/compose.yaml` و`deploy/compose-smoke.sh` و`deploy/systemd/` و`deploy/trust.env.example` موجودة؛ **لا نشرَ معتمَد**، ولا نسخَ احتياطيَّ لقاعدةِ Trust ولا استعادةَ مُختبَرة. الخطّة: اعتمادُ عُدّةِ النسخِ المحايدةِ في Core (`deploy/backup/kit/`، ADR 0040 `proposed`) لقاعدةِ Trust باختبارٍ اصطناعيٍّ في CI، ثمّ قياسُ RPO/RTO — **دونَ إنشاءِ أيِّ وجهةِ تخزينٍ أو موردٍ حقيقيٍّ قبلَ موافقةِ المالك**.
+- تدقيقُ الاستلامِ المستقلُّ للمستودعاتِ الخمسة: `waslah-app/core` → `docs/governance/HANDOVER_AUDIT_2026-12-24.md`. ملاحظةٌ مفتوحةٌ فيه (F-2): `.github/workflows/ci.yml:59` يجلبُ هجراتٍ من الأرشيفِ `uxxxug/waslah-move` عندَ SHA مثبَّت — قراءةٌ فقط، وتغييرُ مصدرِها يحتاجُ تحديدَ المستودعِ المالكِ لتلك الهجرات.
+
 ## ١. أين نحن
 
 - **`main` عندَ البدء:** `63717cc` (PR #65). اختباراتٌ محلّيّةٌ عندَه (Node 20.20، PostgreSQL 18): `npm test` مع القاعدة = **205 ناجحاً، 18 متخطّى** (اختباراتُ `tests/core-live` تحتاجُ Core حيّاً وتعملُ في وظيفةِ CI المخصّصة).
