@@ -50,6 +50,11 @@ export function run(args: {
   roots: Record<string, string>;
   tables: Record<string, Record<string, string>>;
   allowlist: { entries?: AllowEntry[] } | null;
-}): Promise<{ schemas: Record<string, unknown>; results: Finding[]; verdict: { ok: boolean; blocking: Finding[] } }>;
+}): Promise<{ schemas: Record<string, unknown>; results: Finding[]; verdict: { ok: boolean; blocking: Finding[] }; ignoredRoots: string[] }>;
+export class MissingRootError extends Error {
+  readonly repos: string[];
+  constructor(repos: string[]);
+}
+export function pairsOf(repos: string[]): Array<[string, string]>;
 export function resolveAllowlistPath(explicit?: string | null): string;
 export const _internals: { CLASSES: string[]; keyOf: (f: Finding) => string; resolveAllowlistPath: typeof resolveAllowlistPath };

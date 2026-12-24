@@ -1,5 +1,5 @@
 {
-  "about": "خريطةُ الجداولِ المنطقيّةِ إلى أسمائها في كلِّ مستودع. تُقرأُ من الفحصِ ومن الاختبارات.",
+  "about": "خريطةُ الجداولِ المنطقيّةِ إلى أسمائها في كلِّ مستودع. تُقرأُ من الفحصِ ومن الاختبارات. «move» (الأرشيفُ uxxxug/waslah-move) أُزيلَ في 2026-12-24 بقرارِ المالك على F-2: waslah-app/move-pro هو المصدرُ القانونيُّ لهجراتِ Move Pro، والأرشيفُ للقراءةِ التاريخيّةِ فقط وليس مصدرَ CI.",
   "tables": {
     "core": {
       "relationship": "trust_relationship",
@@ -7,13 +7,6 @@
       "circle_member": "trust_circle_member",
       "consent_log": "trust_consent_log",
       "endorsement": "trust_endorsement"
-    },
-    "move": {
-      "relationship": "network_relationships",
-      "circle": "circles",
-      "circle_member": "circle_members",
-      "consent_log": "circle_consent_log",
-      "endorsement": "network_endorsements"
     },
     "move-pro": {
       "relationship": "network_relationships",

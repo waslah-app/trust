@@ -44,14 +44,22 @@
 			"ca57c9f06f30225d96114f336f86732d46bdcc97e2e67f8e3fe00dace8f0d622",
 			"aa88a998b70bb58f1bab2cdb872be19528bf24c77e7759187ca2d58d4b942236",
 			"fdfd6cc011e2b0b11a0edf4f2b50e3f8084e78b3d1cf2f524ec7216886676dc3",
-			"84f073a4482e94bea6d5dfacc093f8fe3fc183e9f3739abaaf273caf484f01f9"
+			"84f073a4482e94bea6d5dfacc093f8fe3fc183e9f3739abaaf273caf484f01f9",
+			"3b9de34c2dc42d111de8e1cd107d045755f5aa90007d31a82ebccd1502a9e981"
 		]
 	},
 	"genuine": {
 		"workflow": ".github/workflows/doc-gate.yml",
-		"checks": ["doc-gate", "doc-gate-selftest"]
+		"checks": [
+			"doc-gate",
+			"doc-gate-selftest"
+		]
 	},
-	"protectedNames": ["doc-gate", "doc-gate-selftest", "doc-gate-integrity"],
+	"protectedNames": [
+		"doc-gate",
+		"doc-gate-selftest",
+		"doc-gate-integrity"
+	],
 	"verdictCheck": "doc-gate-integrity",
 	"verifier": {
 		"tools/doc-gate/INTEGRITY.sha256": [
