@@ -528,6 +528,20 @@ export function resolveAllowlistPath(explicit) {
   return explicit ?? "tools/schema-drift/allowlist.json";
 }
 
+/**
+ * The one-line diagnostic for a root that cannot be read, or null when the
+ * error is not about a root. MissingRootError (no --root for a configured
+ * repository) and ENOENT/ENOTDIR (the --root path does not exist) both fail
+ * closed with exit 1.
+ */
+export function rootFailure(error) {
+  if (error instanceof MissingRootError)
+    return `schema-drift: FAIL (fail-closed): no --root for configured repositories: ${error.repos.join(", ")}`;
+  if (error && (error.code === "ENOENT" || error.code === "ENOTDIR") && typeof error.path === "string")
+    return `schema-drift: FAIL (fail-closed): root path not found: ${error.path}`;
+  return null;
+}
+
 export const _internals = { CLASSES, keyOf, resolveAllowlistPath };
 
 if (process.argv[1] && process.argv[1].endsWith("drift.mjs")) {
@@ -559,7 +573,19 @@ if (process.argv[1] && process.argv[1].endsWith("drift.mjs")) {
   const allowlist = JSON.parse(
     await readFile(resolveAllowlistPath(allowlistPath), "utf8"),
   );
-  const { results, verdict, ignoredRoots } = await run({ roots, tables: tablesCfg.tables, allowlist });
+  let outcome;
+  try {
+    outcome = await run({ roots, tables: tablesCfg.tables, allowlist });
+  } catch (error) {
+    // 121-N1: a root problem is an operator error, not a crash. One line on
+    // stderr and exit 1 (fail-closed), no stack trace. Anything else is a real
+    // fault and is rethrown unchanged.
+    const line = rootFailure(error);
+    if (line === null) throw error;
+    console.error(line);
+    process.exit(1);
+  }
+  const { results, verdict, ignoredRoots } = outcome;
 
   const byClass = {};
   for (const c of CLASSES) byClass[c] = results.filter((f) => f.class === c).length;
@@ -575,7 +601,8 @@ if (process.argv[1] && process.argv[1].endsWith("drift.mjs")) {
   for (const f of results.filter((x) => x.status === "new")) {
     console.log(`  ✚ جديد [${f.class}] ${f.pair} · ${f.table} · ${f.aspect} · ${f.key}`);
   }
-  if (jsonOut) await writeFile(jsonOut, JSON.stringify({ results, verdict }, null, 2));
+  // 121-N2: the JSON evidence says which roots were passed but not read.
+  if (jsonOut) await writeFile(jsonOut, JSON.stringify({ results, verdict, ignoredRoots }, null, 2));
   if (!verdict.ok) {
     console.error(`\n❌ انحرافٌ جديدٌ غيرُ مُعلَن: ${verdict.blocking.length} فرقاً — لا يُمرَّرُ قبلَ تسجيلِه في allowlist.json بقرار.`);
     process.exitCode = 1;
