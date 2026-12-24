@@ -12,7 +12,7 @@
  *   intended · unintended · behavior-changing · undecided · incomparable
  */
 import { readFile, readdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const CLASSES = ["intended", "unintended", "behavior-changing", "undecided", "incomparable"];
 
@@ -531,13 +531,21 @@ export function resolveAllowlistPath(explicit) {
 /**
  * The one-line diagnostic for a root that cannot be read, or null when the
  * error is not about a root. MissingRootError (no --root for a configured
- * repository) and ENOENT/ENOTDIR (the --root path does not exist) both fail
- * closed with exit 1.
+ * repository) and ENOENT/ENOTDIR on a path that is itself a --root both fail
+ * closed with exit 1. `rootPaths` are the --root values.
  */
-export function rootFailure(error) {
+export function rootFailure(error, rootPaths = []) {
   if (error instanceof MissingRootError)
     return `schema-drift: FAIL (fail-closed): no --root for configured repositories: ${error.repos.join(", ")}`;
-  if (error && (error.code === "ENOENT" || error.code === "ENOTDIR") && typeof error.path === "string")
+  // 123-N1: only a path that is itself a --root is "root path not found". A SQL
+  // file that disappears under a root is a different fault and is rethrown.
+  const known = new Set(rootPaths.map((p) => resolve(p)));
+  if (
+    error &&
+    (error.code === "ENOENT" || error.code === "ENOTDIR") &&
+    typeof error.path === "string" &&
+    known.has(resolve(error.path))
+  )
     return `schema-drift: FAIL (fail-closed): root path not found: ${error.path}`;
   return null;
 }
@@ -580,7 +588,7 @@ if (process.argv[1] && process.argv[1].endsWith("drift.mjs")) {
     // 121-N1: a root problem is an operator error, not a crash. One line on
     // stderr and exit 1 (fail-closed), no stack trace. Anything else is a real
     // fault and is rethrown unchanged.
-    const line = rootFailure(error);
+    const line = rootFailure(error, Object.values(roots));
     if (line === null) throw error;
     console.error(line);
     process.exit(1);

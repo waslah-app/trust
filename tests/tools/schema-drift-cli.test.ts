@@ -10,6 +10,7 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { rootFailure } from "../../tools/schema-drift/drift.mjs";
 
 const cli = join(__dirname, "../../tools/schema-drift/drift.mjs");
 const run = (args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
@@ -46,5 +47,15 @@ describe("schema-drift CLI (121-N1, 121-N2)", () => {
     const out = join(d, "out.json");
     run(["--root", `core=${d}`, "--root", `move-pro=${d}`, "--root", `trust=${d}`, "--json", out]);
     expect(JSON.parse(await readFile(out, "utf8")).ignoredRoots).toEqual([]);
+  });
+
+  it("123-N1: ENOENT on a file under a root is not reported as a missing root", () => {
+    const enoent = (path: string, code = "ENOENT") => Object.assign(new Error(`${code}: ${path}`), { code, path });
+    const roots = ["/r/core", "/r/move-pro"];
+    expect(rootFailure(enoent("/r/move-pro"), roots)).toBe("schema-drift: FAIL (fail-closed): root path not found: /r/move-pro");
+    expect(rootFailure(enoent("/r/core/", "ENOTDIR"), roots)).toMatch(/root path not found/);
+    expect(rootFailure(enoent("/r/move-pro/0001_init.sql"), roots)).toBeNull();
+    expect(rootFailure(enoent("/elsewhere"), roots)).toBeNull();
+    expect(rootFailure(new Error("boom"), roots)).toBeNull();
   });
 });
