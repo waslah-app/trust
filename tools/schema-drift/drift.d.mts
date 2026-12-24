@@ -57,4 +57,6 @@ export class MissingRootError extends Error {
 }
 export function pairsOf(repos: string[]): Array<[string, string]>;
 export function resolveAllowlistPath(explicit?: string | null): string;
+/** One-line diagnostic for a root that cannot be read, or null (123-N1: only a --root path counts). */
+export function rootFailure(error: unknown, rootPaths?: string[]): string | null;
 export const _internals: { CLASSES: string[]; keyOf: (f: Finding) => string; resolveAllowlistPath: typeof resolveAllowlistPath };
