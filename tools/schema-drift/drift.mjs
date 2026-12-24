@@ -476,28 +476,42 @@ export async function loadSqlDir(dir) {
   );
 }
 
+/**
+ * يفشلُ مغلقاً: كلُّ مستودعٍ مذكورٍ في `tables` يلزمُه جذر. كان غيابُ `--root` لمستودعٍ مذكورٍ يُسقِطُ
+ * مقارناتِه بصمتٍ فيمرُّ الفحص (F-2، 2026-12-24). الجذورُ الزائدةُ غيرُ المذكورةِ تُتجاهَلُ وتُعادُ في
+ * `ignoredRoots` كي يبقى سيرُ عملٍ قديمٌ يمرّرُها صالحاً حتى خطوتِه الثانية.
+ */
+export class MissingRootError extends Error {
+  constructor(repos) {
+    super(`schema-drift: no --root for configured repositories: ${repos.join(", ")} (fail-closed)`);
+    this.name = "MissingRootError";
+    this.repos = repos;
+  }
+}
+
+/** الأزواجُ تُشتقُّ من ترتيبِ المستودعاتِ في `tables` (كلُّ زوجٍ مرّةً واحدة)، لا من قائمةٍ ثابتة. */
+export function pairsOf(repos) {
+  const out = [];
+  for (let i = 0; i < repos.length; i += 1)
+    for (let j = i + 1; j < repos.length; j += 1) out.push([repos[i], repos[j]]);
+  return out;
+}
+
 export async function run({ roots, tables, allowlist }) {
+  const repos = Object.keys(tables);
+  const missing = repos.filter((r) => !roots[r]);
+  if (missing.length > 0) throw new MissingRootError(missing);
+  const ignoredRoots = Object.keys(roots).filter((r) => !repos.includes(r));
   const schemas = {};
-  for (const [repo, tablesOfRepo] of Object.entries(tables)) {
-    const dir = roots[repo];
-    if (!dir) continue;
-    const full = extractSchema(await loadSqlDir(dir));
+  for (const repo of repos) {
+    const full = extractSchema(await loadSqlDir(roots[repo]));
     schemas[repo] = {};
-    for (const [logical, physical] of Object.entries(tablesOfRepo))
+    for (const [logical, physical] of Object.entries(tables[repo]))
       schemas[repo][logical] = full[physical] ?? null;
   }
 
-  const pairs = [
-    ["core", "move"],
-    ["core", "move-pro"],
-    ["core", "trust"],
-    ["move", "move-pro"],
-    ["move", "trust"],
-    ["move-pro", "trust"],
-  ];
   const results = [];
-  for (const [x, y] of pairs) {
-    if (!schemas[x] || !schemas[y]) continue;
+  for (const [x, y] of pairsOf(repos)) {
     for (const table of Object.keys(tables[x] ?? {})) {
       const findings = compareTables(table, schemas[x][table], schemas[y][table]).map((f) => ({
         ...f,
@@ -506,7 +520,7 @@ export async function run({ roots, tables, allowlist }) {
       results.push(...classify(findings, allowlist));
     }
   }
-  return { schemas, results, verdict: gateVerdict(results) };
+  return { schemas, results, verdict: gateVerdict(results), ignoredRoots };
 }
 
 /** مسارُ خطِّ الأساس: الافتراضيُّ هو الملفُّ المُلتزَم، ولا يُمرَّرُ `--allowlist` إلّا لتجربةٍ سلبيّة. */
@@ -545,13 +559,15 @@ if (process.argv[1] && process.argv[1].endsWith("drift.mjs")) {
   const allowlist = JSON.parse(
     await readFile(resolveAllowlistPath(allowlistPath), "utf8"),
   );
-  const { results, verdict } = await run({ roots, tables: tablesCfg.tables, allowlist });
+  const { results, verdict, ignoredRoots } = await run({ roots, tables: tablesCfg.tables, allowlist });
 
   const byClass = {};
   for (const c of CLASSES) byClass[c] = results.filter((f) => f.class === c).length;
   const known = results.filter((f) => f.declared).length;
 
   console.log("تباعُدُ مخطّطاتِ الثقة (G-05 · المرحلةُ ٢)");
+  for (const r of ignoredRoots)
+    console.log(`  ℹ الجذرُ «${r}» غيرُ مذكورٍ في tables.json — تُجوهِل (لا يُقرأ ولا يُقارَن)`);
   console.log(`  فروقٌ مقيسة: ${results.length} · مُعلَنةٌ في الأساس: ${known} · جديدة: ${results.length - known}`);
   console.log(
     `  التصنيف: ${CLASSES.map((c) => `${c}=${byClass[c]}`).join(" · ")}`,

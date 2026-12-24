@@ -16,6 +16,8 @@ import {
   compareTables,
   extractSchema,
   gateVerdict,
+  MissingRootError,
+  pairsOf,
   run,
   stripComments,
 } from "../../tools/schema-drift/drift.mjs";
@@ -169,5 +171,82 @@ describe("schema-drift · خطُّ الأساس الافتراضي", () => {
       expect(e.pair && e.table && e.aspect && e.key).toBeTruthy();
       expect((e.reason ?? "").length).toBeGreaterThanOrEqual(20);
     }
+  });
+});
+
+describe("schema-drift · F-2: المصدرُ القانونيُّ لهجراتِ Move Pro (2026-12-24)", () => {
+  const tablesOf = (repos: string[]) =>
+    Object.fromEntries(repos.map((r) => [r, { relationship: "network_relationships" }]));
+  const fixture = async (dirs: Record<string, string | null>) => {
+    const root = await mkdtemp(join(tmpdir(), "schema-drift-f2-"));
+    const roots: Record<string, string> = {};
+    for (const [repo, sql] of Object.entries(dirs)) {
+      await mkdir(join(root, repo), { recursive: true });
+      if (sql !== null) await writeFile(join(root, repo, "0001_init.sql"), sql);
+      roots[repo] = join(root, repo);
+    }
+    return roots;
+  };
+
+  it("tables.json الملتزَم لا يذكرُ الأرشيفَ «move»، والأزواجُ المشتقّةُ هي الثلاثةُ نفسُها", async () => {
+    const cfg = JSON.parse(await readFile("tools/schema-drift/tables.json", "utf8")) as {
+      tables: Record<string, Record<string, string>>;
+    };
+    expect(Object.keys(cfg.tables)).toEqual(["core", "move-pro", "trust"]);
+    expect(pairsOf(Object.keys(cfg.tables)).map(([x, y]) => `${x}↔${y}`)).toEqual([
+      "core↔move-pro",
+      "core↔trust",
+      "move-pro↔trust",
+    ]);
+  });
+
+  it("الأزواجُ المشتقّةُ تحفظُ ترتيبَ القائمةِ الثابتةِ السابقةِ وأسماءَها (خطُّ الأساسِ يبقى مطابقاً)", () => {
+    expect(pairsOf(["core", "move", "move-pro", "trust"]).map(([x, y]) => `${x}↔${y}`)).toEqual([
+      "core↔move",
+      "core↔move-pro",
+      "core↔trust",
+      "move↔move-pro",
+      "move↔trust",
+      "move-pro↔trust",
+    ]);
+  });
+
+  it("غيابُ جذرِ move-pro يفشلُ مغلقاً ولا يُصدرُ حكماً جزئيّاً", async () => {
+    const roots = await fixture({ core: BASE, trust: BASE });
+    await expect(
+      run({ roots, tables: tablesOf(["core", "move-pro", "trust"]), allowlist: { entries: [] } }),
+    ).rejects.toBeInstanceOf(MissingRootError);
+    await expect(
+      run({ roots, tables: tablesOf(["core", "move-pro", "trust"]), allowlist: { entries: [] } }),
+    ).rejects.toThrow(/move-pro/);
+  });
+
+  it("غيابُ ملفِّ الهجرةِ المطلوبِ من move-pro يُفشِلُ البوّابة", async () => {
+    const roots = await fixture({ core: BASE, "move-pro": null, trust: BASE });
+    const out = await run({
+      roots,
+      tables: tablesOf(["core", "move-pro", "trust"]),
+      allowlist: { entries: [] },
+    });
+    expect(out.verdict.ok).toBe(false);
+    expect(out.verdict.blocking.some((f) => (f.pair ?? "").includes("move-pro"))).toBe(true);
+  });
+
+  it("جذرٌ زائدٌ غيرُ مذكورٍ (مثل «move» من سيرِ عملٍ قديم) يُتجاهَلُ ولا يُغيّرُ الحكم", async () => {
+    const tables = tablesOf(["core", "move-pro", "trust"]);
+    const without = await run({
+      roots: await fixture({ core: BASE, "move-pro": BASE, trust: BASE }),
+      tables,
+      allowlist: { entries: [] },
+    });
+    const withArchive = await run({
+      roots: await fixture({ core: BASE, move: BASE.replace("created_at", "note text,\n  created_at"), "move-pro": BASE, trust: BASE }),
+      tables,
+      allowlist: { entries: [] },
+    });
+    expect(withArchive.ignoredRoots).toEqual(["move"]);
+    expect(without.ignoredRoots).toEqual([]);
+    expect(withArchive.results).toEqual(without.results);
+    expect(withArchive.verdict).toEqual(without.verdict);
   });
 });
