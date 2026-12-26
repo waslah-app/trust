@@ -181,6 +181,19 @@ Core وحدَه، لا عبرَ هذا العمود.
   في الحدثِ هو المخزَّنُ لا القديم. لا هجرة: الشكلُ والقيودُ كما هي.
 - لا تراجعَ آليّ: `drop table trust_core_erasure_event, trust_core_erasure` يُسقطُ الدفتر؛ المحوُ في Core لا يُستعاد.
 
+### ١.١٢ `0014_trust_network_import.sql` (سجلّ استيرادِ شبكةِ الثقةِ من Core، الخطوة 4، 2026-12-26)
+
+- خمسةُ جداولِ سجلٍّ، ولا يتغيّرُ أيُّ جدولٍ من `0001`: `trust_network_import_run` (تشغيلٌ لكلِّ دفعةٍ ببصمتِها `sha256`،
+  وتشغيلٌ مفتوحٌ واحدٌ على الأكثر لكلِّ دفعة، وهو ما يجعلُ الاستئنافَ ممكناً)، و`trust_network_import_phase` (حالةُ كلِّ مرحلةٍ
+  وعدّاداتُها)، و`trust_network_import_provenance` (مفتاحُ عدمِ التكرار: `(source_system, source_table, source_row_key)` فريد،
+  ويُكتَبُ في المعاملةِ نفسِها مع صفِّ الوجهة)، و`trust_network_import_circle_map` (معرّفُ دائرةِ Core القديم ← معرّفُ Trust الجديد)،
+  و`trust_network_import_issue` (اليتامى والتعارضاتُ والدعواتُ المنتهيةُ والمكرَّراتُ والانحراف؛ إلحاقيّ: لا `update`/`delete`/`truncate`).
+- **لا معرّفَ هويّةٍ من Core في أيِّ عمود**: `source_row_key` يحملُ معرّفاتِ حساباتِ Trust ومعرّفاتِ دوائرِ/موافقاتِ Core فقط.
+- الكتابة: `src/migration/trust-network-import.ts` عبرَ `npm run ops:trust-network-import`. الخريطةُ الكاملةُ والضمانات:
+  `docs/migration/TRUST_NETWORK_IMPORT_MAPPING.md`.
+- التراجع: `0014_trust_network_import.down.sql` للمخطّط (`db-migrate` لا يطبّقُ ملفّاتِ `.down`)، و`ops:trust-network-import rollback`
+  للبياناتِ المستورَدةِ بحسبِ سجلِّ المصدر. مُختبَرٌ على قواعدَ مؤقّتةٍ فقط.
+
 ## ٣. مخزنُ PostgreSQL
 
 `src/trust/store/pg.ts` (`createPgTrustStore(pool)`) **عاملٌ منذ TR-3** ويحلُّ محلَّ المحوِّلِ الموروثِ الذي كان ينادي

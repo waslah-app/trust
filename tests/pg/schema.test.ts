@@ -26,6 +26,11 @@ const TABLES = [
   "trust_engagement",
   "trust_identity_verification",
   "trust_inbound_event",
+  "trust_network_import_circle_map",
+  "trust_network_import_issue",
+  "trust_network_import_phase",
+  "trust_network_import_provenance",
+  "trust_network_import_run",
   "trust_otp_issue_source",
   "trust_otp_limit_event",
   "trust_outbox",
@@ -80,7 +85,7 @@ describe.skipIf(!DATABASE_URL)("trust schema on PostgreSQL", () => {
     const migrate = await loadMigrate();
     await migrate(db.client);
     const { rows } = await db.client.query("select version, checksum from trust_schema_migrations order by 1");
-    expect(rows.map((r) => r.version)).toEqual(["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013"]);
+    expect(rows.map((r) => r.version)).toEqual(["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012", "0013", "0014"]);
     expect(rows[0].checksum).toMatch(/^[0-9a-f]{64}$/);
   });
 

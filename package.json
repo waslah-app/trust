@@ -18,6 +18,7 @@
     "ops:outbox-status": "node dist/ops/outbox-status.js",
     "ops:outbox-requeue": "node dist/ops/outbox-requeue.js",
     "ops:core-erasure-retry": "node dist/ops/core-erasure-retry.js",
+    "ops:trust-network-import": "node dist/ops/trust-network-import.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:browser": "playwright test"
