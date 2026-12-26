@@ -30,6 +30,10 @@ const APP = "wasla_trust_app";
 const PASSWORD = "a-long-enough-password";
 
 /** الجداولُ الإلحاقيّةُ التي يحرسُها زنادٌ — ما يجبُ ألّا يُفرَّغَ ولا يُطفأَ حارسُه. */
+/** أدوارُ تشغيلِ المنتجاتِ الأخرى: لا يجوزُ أن تقرأَ قاعدةَ Trust أو تكتبَها (كلُّ منتجٍ يملكُ قاعدتَه). */
+const OTHER_PRODUCT_ROLES = ["wasla_core_app", "wasla_core_owner", "wasla_move_app", "wasla_market_app"];
+/** دفترُ استيرادِ شبكةِ الثقةِ من Core (`0014`). */
+const IMPORT_LEDGER = ["trust_network_import_run", "trust_network_import_phase", "trust_network_import_provenance", "trust_network_import_circle_map", "trust_network_import_issue"];
 const APPEND_ONLY = ["trust_verification_decision", "trust_verification_access", "trust_outbox", "trust_outbox_delivery", "trust_outbox_requeue"];
 
 interface Db {
@@ -257,6 +261,71 @@ describe.skipIf(!run)("runtime roles [postgres]", () => {
     expect([...codes].filter(([, code]) => code !== "42501")).toEqual([]);
     expect(await attempt(app, `truncate ${APPEND_ONLY.join(", ")} cascade`)).toBe("42501");
   });
+
+  it.each(["fresh", "existing"] as const)(
+    "%s: other products' roles and PUBLIC hold no privilege on any Trust table or sequence (import ledger included), and are refused for real",
+    async (kind) => {
+      const c = dbs[kind].admin;
+      const names = await tables(c);
+      for (const t of IMPORT_LEDGER) expect(names).toContain(t);
+      // أدوارُ منتجاتٍ أخرى (Core وMOVE وMarket) لو وُجِدَت على العنقودِ نفسِه: بلا دخول، تُنشأُ إن غابت وتُحذَفُ بعدَها.
+      const created: string[] = [];
+      for (const role of OTHER_PRODUCT_ROLES) {
+        const exists = await c.query("select 1 from pg_roles where rolname = $1", [role]);
+        if (exists.rowCount === 0) {
+          await c.query(`create role ${role} nologin`);
+          created.push(role);
+        }
+      }
+      try {
+        const granted = await c.query(
+          `select r.who, c.relname as t, p.priv
+             from unnest($1::text[]) as r(who)
+             cross join pg_class c join pg_namespace n on n.oid = c.relnamespace
+             cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) as p(priv)
+            where n.nspname = 'public' and c.relkind in ('r', 'p')
+              and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e')
+              and has_table_privilege(r.who, c.oid, p.priv)`,
+          [OTHER_PRODUCT_ROLES],
+        );
+        expect(granted.rows).toEqual([]);
+        const seq = await c.query(
+          `select r.who, c.relname from unnest($1::text[]) as r(who)
+             cross join pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public' and c.relkind = 'S'
+              and (has_sequence_privilege(r.who, c.oid, 'USAGE') or has_sequence_privilege(r.who, c.oid, 'SELECT') or has_sequence_privilege(r.who, c.oid, 'UPDATE'))`,
+          [OTHER_PRODUCT_ROLES],
+        );
+        expect(seq.rows).toEqual([]);
+        // PUBLIC (كلُّ دور) بلا صلاحيّةِ جدولٍ أو تسلسل.
+        const pub = await c.query(
+          `select c.relname, a.privilege_type from pg_class c join pg_namespace n on n.oid = c.relnamespace
+             cross join lateral aclexplode(coalesce(c.relacl, acldefault(case when c.relkind = 'S' then 's'::"char" else 'r'::"char" end, c.relowner))) a
+            where n.nspname = 'public' and c.relkind in ('r', 'p', 'S') and a.grantee = 0`,
+        );
+        expect(pub.rows).toEqual([]);
+        // محاولةٌ حقيقيّة: كلُّ دورٍ آخرَ يُرفَضُ بـ42501 قراءةً وكتابة.
+        const codes: [string, string, string][] = [];
+        for (const role of OTHER_PRODUCT_ROLES) {
+          for (const sql of [
+            "select count(*) from trust_network_import_provenance",
+            "select count(*) from network_relationships",
+            "select count(*) from trust_person",
+            "insert into trust_network_import_issue (run_id, phase, source_table, source_row_key, kind, reason, recorded_at) values (gen_random_uuid(), 'x', 'x', 'x', 'orphan', 'x', now())",
+            "delete from circles",
+          ]) {
+            codes.push([role, sql, await attempt(c, `set local role ${role}; ${sql}`)]);
+          }
+        }
+        expect(codes.filter(([, , code]) => code !== "42501")).toEqual([]);
+        // ودورُ تشغيلِ Trust وحدَه يكتبُ دفترَ الاستيراد (DML)، ولا يفرّغُه.
+        for (const t of IMPORT_LEDGER) expect(await attempt(dbs[kind].app, `select count(*) from ${t}`), t).toBe("00000");
+        expect(await attempt(dbs[kind].app, "truncate trust_network_import_issue")).toBe("42501");
+      } finally {
+        for (const role of created) await c.query(`drop role ${role}`);
+      }
+    },
+  );
 
   it("DDL, trigger switching, ownership, temporary tables and session_replication_role are refused with 42501", async () => {
     const app = dbs.fresh.app;
