@@ -229,3 +229,5 @@ review_owner:"wasla-core", read_only:true, grants_permissions:false}` — بلا
 ## ٨. ملاحظة تثبيت Core (2026-12-20)
 
 تحديث تثبيت Core إلى `52f296a4` في هذا الطلب لا يضيف مساراً ولا يغيّر شكل جواب؛ واجهةُ Trust الموصوفة أعلاه تبقى كما هي، والتغيير يخص مطابقة عقد Core واختبار الحافة فقط.
+
+تحديث تثبيت Core إلى `da9e2c5e` (2026-12-26، XPIN-02) لا يضيف مساراً ولا يغيّر شكل جواب في Trust. تغيّر في Core `POST /v1/trust/commands` (صار `410 TRUST_MOVED`، ADR 0039)، وTrust لا يستدعيه.
