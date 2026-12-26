@@ -6,7 +6,7 @@
  *   `POST /v1/trust/commands` بـ`410 TRUST_MOVED` (ADR 0039 في Core).
  * الحالة: منفَّذ. يحتاجُ `CORE_LIVE_DATABASE_URL` و`CORE_LIVE_TRUST_DATABASE_URL` (`scripts/ci/core-live/up.sh`).
  *   المُصدِّرُ يُؤخَذُ من `TRUST_CORE_EXPORTER_DIR` أو `CORE_LIVE_DIR`؛ إن لم يكن في تلك النسخةِ من Core (الـpin الحاليّ
- *   `52f296a` يسبقُه) تُتخطّى حالاتُ الاستيرادِ **بسببٍ مكتوب**. وحالةُ `410` تُتخطّى كذلك إن سبقَت النسخةُ ADR 0039.
+ *   `da9e2c5e` يسبقُه) تُتخطّى حالاتُ الاستيرادِ **بسببٍ مكتوب**. وحالةُ `410` تُتخطّى كذلك إن سبقَت النسخةُ ADR 0039.
  *   هذه قواعدُ اختبارٍ يُنشئُها `up.sh`؛ لا قاعدةَ مشتركةٌ ولا إنتاجيّة.
  */
 import { execFile } from "node:child_process";
