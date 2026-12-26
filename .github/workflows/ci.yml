@@ -55,7 +55,7 @@ jobs:
             test -e "${dir}/${5}" || { echo "::error::${name} at ${sha} has no ${5}"; exit 1; }
             echo "${name} @ ${sha} ✓"
           }
-          fetch core waslah-app/core da9e2c5e4a3796b7452ceab6129013d44ae1b54a "$RUNNER_TEMP/src/core" db/migrations/0023_trust_network.sql
+          fetch core waslah-app/core e5b93e683dc6fb5b771fb71290aa0934344c26e8 "$RUNNER_TEMP/src/core" db/migrations/0023_trust_network.sql
           fetch move-pro waslah-app/move-pro 684aaa29b7408d1e2acddb658091c2d84c16b267 "$RUNNER_TEMP/src/move-pro" supabase/migrations
 
       - name: Schema drift against Core / Move Pro (G-05 stage 2)
@@ -144,7 +144,7 @@ jobs:
     env:
       # CORE commit the suite runs against. Refresh deliberately (docs/TESTING.md, «Core الحقيقيّ»).
       # Node 26: CORE declares engines node >=26 since d2fae18 (vitest 5); Trust supports >=20.
-      WASLA_CORE_SHA: da9e2c5e4a3796b7452ceab6129013d44ae1b54a
+      WASLA_CORE_SHA: e5b93e683dc6fb5b771fb71290aa0934344c26e8
       PG_ADMIN_URL: postgres://postgres:postgres@127.0.0.1:5432
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

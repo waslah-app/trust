@@ -1,6 +1,6 @@
 {
   "$comment": "Core contract fingerprint for Trust (TR-10). core_sha must equal WASLA_CORE_SHA in .github/workflows/ci.yml; each digest is sha256 of the file at core_sha. Not a vendored copy (Core X3b would require registry declaration): the core-live job checks these digests against the real Core checkout. Bump with the pin. capabilities.trust_event_ingress mirrors CORE_PIN_TRUST_EVENT_INGRESS in src/events/outbox-relay.ts: true only once the pinned Core admits producer wasla-trust and the trust. prefix at POST /v1/events (from 0453cb3, CORE #128: ingress map wasla-trust -> trust., and trust.verification.changed v1 held byte-identical in CORE's registry; CORE's published envelope.schema.json still lists only core/move/market); the outbox relay refuses to start while it is false.",
-  "core_sha": "da9e2c5e4a3796b7452ceab6129013d44ae1b54a",
+  "core_sha": "e5b93e683dc6fb5b771fb71290aa0934344c26e8",
   "capabilities": {
     "trust_event_ingress": true
   },
