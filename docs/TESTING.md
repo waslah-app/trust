@@ -274,3 +274,10 @@ node tools/schema-drift/drift.mjs --root …      # فحصُ التباعُد؛ 
 
 - تحديث `tests/core-live/contract-pin.test.ts` يزيل التسامح المؤقت مع سبب `legacy_id` المتقاعد، لأن Core عند `52f296a4` لم يعد يحمله؛ الاختبار يشترط مساواة أسباب Trust المحتجزة بتعداد Core.
 - تغيير `.github/workflows/ci.yml` يحدّث مرجع Core فقط؛ لا يضيف وظيفة CI ولا يغيّر بوابة التوثيق. حكم CI على الطلب هو المرجع، ولم يُشغّل اختبار محلي إضافي هنا.
+
+## ٨. تحديث تثبيت Core da9e2c5e (2026-12-26، XPIN-02)
+
+- محليًا (Node 26، وCore عند `da9e2c5e`): `CORE_LIVE_DIR=<core> TRUST_REQUIRE_CORE_LIVE=1 npx vitest run tests/core-live/contract-pin.test.ts` ⇒ 6/6. وبإعادة بصمة `core-v1.yaml` القديمة (`503111ac…`) يفشل «every fingerprinted file matches byte for byte» (اختبار طفرة)، فالاختبار يلتقط التغيير.
+- `npm test` ⇒ 59 ملفًا ناجحًا و12 متخطّى، و409 اختبارات ناجحة و263 متخطّاة (تحتاج قاعدة أو Core حيًّا).
+- `tools/schema-drift/drift.mjs` على Core `da9e2c5e` وMove Pro `684aaa29` ⇒ «لا انحرافَ جديداً غيرَ مُعلَن»؛ هجرات Core لم تتغيّر بين التثبيتين.
+- NOT VERIFIED محليًا: التحقّق من Bearer أمام Core حيّ (`tests/core-live` كاملة)؛ الحكم لـCI.
