@@ -123,6 +123,13 @@ export interface Fault {
 }
 
 export interface ImportOptions {
+  /**
+   * بصمةُ `sha256` للدفعة كما أعلنَها Core (`batch_sha256` في مخرَجِ المُصدِّرِ وتقريرِه). إلزاميّة (مراجعةُ trust#128، 128-M1):
+   * بصماتُ الجداولِ داخلَ الدفعةِ تكشفُ تغييرَ المحتوى لا تبديلَ الملفِّ كلِّه، فهذه تربطُ الاستيرادَ بالملفِّ الذي أخرجَه Core بايتاً ببايت.
+   */
+  readonly expectBatchSha256: string;
+  /** دفعةٌ كلُّ جداولِها فارغةٌ مرفوضةٌ ما لم يُصرَّحْ بها (128-L1)؛ التصريحُ يُسجَّلُ في `trust_network_import_run.allow_empty`. */
+  readonly allowEmpty?: boolean;
   readonly dryRun?: boolean;
   /** مرجعُ انتهاءِ الدعوات عندَ الاستيراد (الافتراضيّ: الآن). الدعوةُ المنتهيةُ عندَه لا تُنقَل. */
   readonly asOf?: Date;
@@ -338,6 +345,8 @@ export interface ImportReport {
   attempts: number;
   state: "completed" | "dry_run";
   batch_sha256: string;
+  /** صُرِّحَ بدفعةٍ فارغة (`--allow-empty`)؛ مسجَّلٌ في الدفترِ أيضاً. */
+  allow_empty: boolean;
   export_id: string;
   export_as_of: string;
   import_as_of: string;
@@ -775,26 +784,46 @@ export async function verifyImport(c: ImportClient, rows: Record<BatchTable, Row
 }
 
 /** يفتحُ تشغيلاً جديداً أو يستأنفُ المفتوحَ للدفعةِ نفسِها. */
-async function openRun(c: ImportClient, dry: boolean, batch: Batch, batchSha: string, now: Date): Promise<{ runId: string; resumed: boolean; attempts: number }> {
+async function openRun(c: ImportClient, dry: boolean, batch: Batch, batchSha: string, now: Date, allowEmpty: boolean): Promise<{ runId: string; resumed: boolean; attempts: number }> {
   const open = await c.query<{ run_id: string; attempts: number }>(
     `select run_id::text as run_id, attempts from trust_network_import_run where batch_sha256 = $1 and state in ('running', 'failed') for update`,
     [batchSha],
   );
   if (open.rows[0]) {
     const r = await c.query<{ attempts: number }>(
-      `update trust_network_import_run set state = 'running', attempts = attempts + 1, updated_at = $2, last_error = null where run_id = $1 returning attempts`,
-      [open.rows[0].run_id, now],
+      `update trust_network_import_run set state = 'running', attempts = attempts + 1, updated_at = $2, last_error = null,
+              allow_empty = allow_empty or $3 where run_id = $1 returning attempts`,
+      [open.rows[0].run_id, now, allowEmpty],
     );
     return { runId: open.rows[0].run_id, resumed: true, attempts: r.rows[0]!.attempts };
   }
   const runId = randomUUID();
   await c.query(
-    `insert into trust_network_import_run (run_id, source_system, batch_format, batch_sha256, export_id, as_of, state, started_at, updated_at)
-     values ($1, 'core', $2, $3, $4, $5::timestamptz, 'running', $6, $6)`,
-    [runId, BATCH_FORMAT, batchSha, batch.export_id, batch.as_of, now],
+    `insert into trust_network_import_run (run_id, source_system, batch_format, batch_sha256, export_id, as_of, state, started_at, updated_at, allow_empty)
+     values ($1, 'core', $2, $3, $4, $5::timestamptz, 'running', $6, $6, $7)`,
+    [runId, BATCH_FORMAT, batchSha, batch.export_id, batch.as_of, now, allowEmpty],
   );
   void dry;
   return { runId, resumed: false, attempts: 1 };
+}
+
+/**
+ * 128-M1: يربطُ الدفعةَ بالبصمةِ التي أعلنَها Core قبلَ أيِّ قراءةٍ أو كتابة، ويُعيدُ البصمة. غيابُ البصمةِ أو صيغتُها الخاطئةُ رفضٌ أيضاً.
+ */
+export function assertExpectedBatch(batchText: string, expected: string | undefined): string {
+  if (typeof expected !== "string" || !HEX64.test(expected)) {
+    throw new BatchRefused(["--expect-batch-sha256 is required: the 64-hex batch_sha256 CORE's exporter printed for this batch"]);
+  }
+  const actual = sha256(batchText);
+  if (actual !== expected) throw new BatchRefused([`batch sha256 ${actual} does not match the expected ${expected}: this is not the batch CORE exported`]);
+  return actual;
+}
+
+/** 128-L1: دفعةٌ كلُّ جداولِها فارغةٌ غالباً قاعدةٌ أو دورٌ أو `as_of` خاطئ في Core، لا شبكةٌ فارغةٌ فعلاً. */
+export function assertNotEmpty(batch: Batch, allowEmpty: boolean): void {
+  if (!allowEmpty && BATCH_TABLES.every((t) => batch[t].length === 0)) {
+    throw new BatchRefused(["batch is empty (every table has zero rows); pass --allow-empty if that is expected"]);
+  }
 }
 
 function emptyTable(): Omit<TableReport, "batch_checksum" | "destination_checksum"> {
@@ -805,13 +834,15 @@ function emptyTable(): Omit<TableReport, "batch_checksum" | "destination_checksu
  * يستوردُ دفعةً واحدة. `c` اتّصالٌ واحدٌ مفتوحٌ بقاعدةِ Trust (لا Core). يرمي `BatchRefused` لدفعةٍ معيبةٍ قبلَ أيِّ كتابة،
  * و`ImportBusy` إن كانَ مستورِدٌ آخرُ يعمل. عندَ فشلِ الوجهة: القطعةُ الجاريةُ تُرتَدّ، ويُعلَّمُ التشغيلُ `failed`، ويُعادُ الرمي.
  */
-export async function importTrustNetwork(c: ImportClient, batchText: string, options: ImportOptions = {}): Promise<ImportReport> {
+export async function importTrustNetwork(c: ImportClient, batchText: string, options: ImportOptions): Promise<ImportReport> {
   const now = options.now ?? (() => new Date());
   const dry = options.dryRun === true;
   const chunkSize = options.chunkSize ?? 200;
   const log = options.log ?? (() => undefined);
-  const batchSha = sha256(batchText);
+  const allowEmpty = options.allowEmpty === true;
+  const batchSha = assertExpectedBatch(batchText, options.expectBatchSha256);
   const { batch, rows, inBatch, declared } = parseBatch(batchText);
+  assertNotEmpty(batch, allowEmpty);
   const asOf = options.asOf ?? now();
 
   const lock = await c.query<{ ok: boolean }>(`select pg_try_advisory_lock(${LOCK}) as ok`);
@@ -820,11 +851,11 @@ export async function importTrustNetwork(c: ImportClient, batchText: string, opt
   try {
     if (dry) await c.query("begin");
     let opened: { runId: string; resumed: boolean; attempts: number };
-    if (dry) opened = await openRun(c, dry, batch, batchSha, now());
+    if (dry) opened = await openRun(c, dry, batch, batchSha, now(), allowEmpty);
     else {
       await c.query("begin");
       try {
-        opened = await openRun(c, dry, batch, batchSha, now());
+        opened = await openRun(c, dry, batch, batchSha, now(), allowEmpty);
         await c.query("commit");
       } catch (error) {
         await c.query("rollback").catch(() => undefined);
@@ -914,6 +945,7 @@ export async function importTrustNetwork(c: ImportClient, batchText: string, opt
       attempts: opened.attempts,
       state: dry ? "dry_run" : "completed",
       batch_sha256: batchSha,
+      allow_empty: allowEmpty,
       export_id: batch.export_id,
       export_as_of: batch.as_of,
       import_as_of: asOf.toISOString(),
@@ -1035,7 +1067,7 @@ export async function rollbackRun(c: ImportClient, runId: string, now: () => Dat
 export function renderText(r: ImportReport): string {
   const lines: string[] = [];
   lines.push(`trust-network import — ${r.mode} — run ${r.run_id}${r.resumed ? ` (resumed, attempt ${r.attempts})` : ""}`);
-  lines.push(`batch sha256 ${r.batch_sha256} · export ${r.export_id} as of ${r.export_as_of} · import as of ${r.import_as_of}`);
+  lines.push(`batch sha256 ${r.batch_sha256} · export ${r.export_id} as of ${r.export_as_of} · import as of ${r.import_as_of}${r.allow_empty ? " · empty batch allowed (--allow-empty)" : ""}`);
   lines.push(`accounts: ${r.accounts.usable}/${r.accounts.in_batch} usable${Object.keys(r.accounts.unusable).length ? ` · unusable ${JSON.stringify(r.accounts.unusable)}` : ""}`);
   lines.push("");
   lines.push("table           in_batch inserted present merged kept orphan expired dup conflict drift  batch-sum  dest-sum");

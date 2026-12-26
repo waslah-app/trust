@@ -118,6 +118,8 @@ describe.skipIf(SKIP_EXPORT !== null)("trust-network migration: real Core export
   let schema: string;
   let dir: string;
   let batch: string;
+  /** `batch_sha256` كما طبعَه مُصدِّرُ Core: المستورِدُ مربوطٌ به (128-M1). */
+  let coreSha: string;
   let sourceBefore: string[];
 
   beforeAll(async () => {
@@ -138,6 +140,7 @@ describe.skipIf(SKIP_EXPORT !== null)("trust-network migration: real Core export
     });
     process.stdout.write(out.stdout);
     batch = readFileSync(join(dir, "batch.json"), "utf8");
+    coreSha = (JSON.parse(out.stdout) as { batch_sha256: string }).batch_sha256;
   }, 120_000);
 
   afterAll(async () => {
@@ -157,11 +160,11 @@ describe.skipIf(SKIP_EXPORT !== null)("trust-network migration: real Core export
   it("a destination failure leaves the source untouched; the resumed run imports this world with matching checksums; a re-run writes nothing", async () => {
     await trust.query(`create function e2e_fail() returns trigger language plpgsql as $$ begin raise exception 'destination down (test)'; end $$`);
     await trust.query(`create trigger e2e_fail before insert on circles for each row execute function e2e_fail()`);
-    await expect(importTrustNetwork(trust, batch)).rejects.toThrow(/destination down/);
+    await expect(importTrustNetwork(trust, batch, { expectBatchSha256: coreSha })).rejects.toThrow(/destination down/);
     expect(await coreSnapshot(core)).toEqual(sourceBefore);
     await trust.query(`drop trigger e2e_fail on circles`);
 
-    const first: ImportReport = await importTrustNetwork(trust, batch);
+    const first: ImportReport = await importTrustNetwork(trust, batch, { expectBatchSha256: coreSha });
     process.stdout.write(renderText(first));
     expect(first.resumed).toBe(true);
     expect(first.checks.ok).toBe(true);
@@ -193,7 +196,7 @@ describe.skipIf(SKIP_EXPORT !== null)("trust-network migration: real Core export
     expect((await trust.query(`select count(*)::int as n from trust_network_import_provenance where source_row_key like $1`, [`%${circle.Y}%`])).rows[0].n).toBe(0);
 
     const before = await trust.query(`select (select count(*) from network_relationships) + (select count(*) from circles) + (select count(*) from circle_members) + (select count(*) from circle_consent_log) + (select count(*) from network_endorsements) + (select count(*) from trust_network_import_provenance) as n`);
-    const again = await importTrustNetwork(trust, batch);
+    const again = await importTrustNetwork(trust, batch, { expectBatchSha256: coreSha });
     expect(again.checks.ok).toBe(true);
     for (const t of Object.values(again.tables)) expect(t.inserted + t.merged + t.kept_destination).toBe(0);
     const after = await trust.query(`select (select count(*) from network_relationships) + (select count(*) from circles) + (select count(*) from circle_members) + (select count(*) from circle_consent_log) + (select count(*) from network_endorsements) + (select count(*) from trust_network_import_provenance) as n`);

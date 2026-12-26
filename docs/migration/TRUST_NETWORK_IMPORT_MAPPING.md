@@ -63,6 +63,9 @@
 | إعادةُ التشغيل | تشغيلٌ جديدٌ للدفعةِ نفسِها بعدَ اكتمالِها: كلُّ صفٍّ `already_present`، صفرُ كتابات. صفُّ مصدرٍ تغيّرَ محتواه بعدَ استيرادِه: `drift` يُبلَّغُ ولا يُكتَب |
 | الاستئناف | الدفعةُ تُعرَّفُ بـsha256 بايتاتِها، وفهرسٌ فريدٌ جزئيٌّ يسمحُ بتشغيلٍ مفتوحٍ (`running`/`failed`) واحدٍ لكلِّ دفعة. الانقطاعُ (موتُ المسار، انقطاعُ الاتّصال، فشلُ الوجهة) يتركُ القطعَ الملتزَمةَ فقط؛ التشغيلُ التالي يستأنفُ التشغيلَ نفسَه (`attempts + 1`) ويتخطّى الملتزَم |
 | مستورِدٌ واحد | `pg_try_advisory_lock(hashtext('wasla.trust-network-import:' || current_schema()))`؛ الثاني يخرجُ بالرمز 4 |
+| الربطُ بدفعةِ Core (128-M1) | `--expect-batch-sha256 <64 hex>` إلزاميٌّ لـ`import` و`verify`: هو `batch_sha256` الذي طبعَه مُصدِّرُ Core وحفظَه في تقريرِه. بصمةُ البايتاتِ المقروءةِ إن خالفَته (ولو ببايتٍ واحد) تُرفَضُ الدفعةُ قبلَ أيِّ اتّصالٍ بالكتابة (الرمز 2) |
+| حارسُ المضيف (128-M2) | `src/migration/database-host-guard.ts` يقرأُ الهدفَ كما يقرؤه `pg` (`ConnectionParameters`): `?host=` وقوائمُ المضيفين و`?hostaddr=` و`PGHOST`/`PGHOSTADDR`. كلُّ هدفٍ خارجَ قائمةِ السماح (loopback، وما يسمّيه `TRUST_IMPORT_ALLOWED_HOSTS` صراحةً، مفصولاً بفواصل) يُرفَضُ قبلَ الاتّصال لكلِّ الأوامر (الرمز 2)، وكذا مساراتُ المقابسِ ما لم تُسمَّ |
+| الدفعةُ الفارغة (128-L1) | دفعةٌ كلُّ جداولِها صفرُ صفوفٍ تُرفَضُ (الرمز 2) ما لم يُمرَّر `--allow-empty`؛ والسماحُ يُسجَّلُ في `trust_network_import_run.allow_empty` ويظهرُ في التقرير |
 | المراحل | `validate`، `accounts`، `relationships`، `circles`، `circle_members`، `consent_log`، `endorsements`، `verify` (و`rollback`): صفٌّ لكلِّ مرحلةٍ بحالتِها ومحاولاتِها وأعدادِها |
 | المشكلات | `trust_network_import_issue` إلحاقيٌّ (زنادا `update/delete` و`truncate`)، صفٌّ لكلِّ (تشغيل، جدول، مفتاح، نوع) |
 | التشغيلُ الجافّ | `--dry-run`: كلُّ المراحلِ في معاملةٍ واحدةٍ (القطعُ نقاطُ حفظ) تُرتَدُّ في آخرِها؛ التقريرُ مطابقٌ للتطبيق ولا يبقى صفٌّ في الوجهةِ ولا في الدفتر |
@@ -80,10 +83,11 @@ DATABASE_URL=postgres://…@127.0.0.1:5432/core_copy node scripts/trust-network-
   --batch /tmp/batch.json --report /tmp/core-report.json [--as-of 2026-12-26T00:00:00Z]
 
 # Trust: تجربةٌ جافّة، ثمّ التطبيق، ثمّ الإثباتُ والتراجعُ عندَ الحاجة.
+# SHA = batch_sha256 من مخرجاتِ المُصدِّر (أو من /tmp/core-report.json). مضيفٌ غيرُ loopback يحتاجُ TRUST_IMPORT_ALLOWED_HOSTS صريحاً.
 npm run build
-DATABASE_URL=postgres://…@127.0.0.1:5432/trust_copy npm run ops:trust-network-import -- import --batch /tmp/batch.json --dry-run
-DATABASE_URL=… npm run ops:trust-network-import -- import --batch /tmp/batch.json --report-json r.json --report-text r.txt
-DATABASE_URL=… npm run ops:trust-network-import -- verify --batch /tmp/batch.json --run <run_id>
+DATABASE_URL=postgres://…@127.0.0.1:5432/trust_copy npm run ops:trust-network-import -- import --batch /tmp/batch.json --expect-batch-sha256 $SHA --dry-run
+DATABASE_URL=… npm run ops:trust-network-import -- import --batch /tmp/batch.json --expect-batch-sha256 $SHA --report-json r.json --report-text r.txt
+DATABASE_URL=… npm run ops:trust-network-import -- verify --batch /tmp/batch.json --expect-batch-sha256 $SHA --run <run_id>
 DATABASE_URL=… npm run ops:trust-network-import -- status
 DATABASE_URL=… npm run ops:trust-network-import -- rollback --run <run_id>
 
@@ -99,9 +103,10 @@ DATABASE_URL=… node scripts/trust-network-export.mjs verify-source --report /t
 
 | الملف | الوظيفةُ في CI | ما يُثبتُه |
 | --- | --- | --- |
-| `tests/pg/trust-network-import.test.ts` | «Verify against PostgreSQL» (و Node 26) | عالمٌ اصطناعيّ: الأعدادُ والبصماتُ والعلاقات، الحفاظُ على الأوقات، الدمجُ بالأشدّ، الخريطة، الإلحاقُ المعلَّم، إعادةُ التشغيلِ بصفرِ كتابات، الانجراف، التراجعُ إلى الأصيلِ تماماً ثمّ إعادةُ الاستيراد، الجافُّ لا يكتب، الدفعةُ المعيبةُ تُرفَضُ بلا كتابة، القفل، فشلُ الوجهةِ (زنادٌ يرفض) ثمّ الاستئناف، الاتّصالُ المقطوعُ في المنتصفِ ثمّ الاستئناف، و**SIGKILL حقيقيٌّ** لمسارٍ منفصلٍ ثمّ الاستئناف |
+| `tests/pg/trust-network-import.test.ts` | «Verify against PostgreSQL» (و Node 26) | عالمٌ اصطناعيّ: الأعدادُ والبصماتُ والعلاقات، الحفاظُ على الأوقات، الدمجُ بالأشدّ، الخريطة، الإلحاقُ المعلَّم، إعادةُ التشغيلِ بصفرِ كتابات، الانجراف، التراجعُ إلى الأصيلِ تماماً ثمّ إعادةُ الاستيراد، الجافُّ لا يكتب، الدفعةُ المعيبةُ تُرفَضُ بلا كتابة، القفل، فشلُ الوجهةِ (زنادٌ يرفض) ثمّ الاستئناف، الاتّصالُ المقطوعُ في المنتصفِ ثمّ الاستئناف، و**SIGKILL حقيقيٌّ** لمسارٍ منفصلٍ ثمّ الاستئناف؛ ومراجعةُ trust#128: دفعةٌ مغيَّرةٌ ببايتٍ واحدٍ تُرفَضُ بلا كتابة (128-M1)، الدفعةُ الفارغةُ تخرجُ بغيرِ صفرٍ بلا `--allow-empty` ويُسجَّلُ السماحُ (128-L1)، وCLI يرفضُ كلَّ مضيفٍ خارجَ القائمةِ ومنه `?host=` (128-M2) |
+| `tests/migration/database-host-guard.test.ts` | كلُّ وظائفِ الاختبار (بلا قاعدة) | الحارسُ يقرأُ ما يتّصلُ به `pg`: `?host=` و`?hostaddr=` وقوائمُ المضيفين والمقابسُ و`PGHOST`/`PGHOSTADDR` مرفوضةٌ خارجَ القائمة، و`TRUST_IMPORT_ALLOWED_HOSTS` يسمحُ بما يسمّيه فقط |
 | `tests/pg/runtime-roles.test.ts` | «Verify against PostgreSQL» | أدوارُ المنتجاتِ الأخرى وPUBLIC بلا صلاحيّة، ودورُ التشغيلِ يصلُ الدفتر |
-| `tests/core-live/trust-network-migration.test.ts` | «Verify against real Core (bearer)» | المُصدِّرُ الحقيقيُّ من نسخةِ Core ← المستورِد: لا معرّفَ هويّةٍ في الدفعة، فشلُ الوجهةِ لا يمسُّ المصدر، الاستئنافُ بتطابقِ البصمات، إعادةُ التشغيلِ بلا كتابة؛ و`POST /v1/trust/commands` ← `410 TRUST_MOVED`. **يُتخطّى بسببٍ مطبوع** حينَ تسبقُ نسخةُ Core المثبَّتةُ (`52f296a`) المُصدِّرَ أو ADR 0039، إلى أن يُرفَعَ الـpin |
+| `tests/core-live/trust-network-migration.test.ts` | «Verify against real Core (bearer)» | المُصدِّرُ الحقيقيُّ من نسخةِ Core ← المستورِد: لا معرّفَ هويّةٍ في الدفعة، الاستيرادُ مربوطٌ بـ`batch_sha256` الذي طبعَه المُصدِّر، فشلُ الوجهةِ لا يمسُّ المصدر، الاستئنافُ بتطابقِ البصمات، إعادةُ التشغيلِ بلا كتابة؛ و`POST /v1/trust/commands` ← `410 TRUST_MOVED`. **يُتخطّى بسببٍ مطبوع** حينَ تسبقُ نسخةُ Core المثبَّتةُ (`52f296a`) المُصدِّرَ أو ADR 0039، إلى أن يُرفَعَ الـpin |
 | `wasla-core:tests/trust-network-export.test.ts` | Core «Verify against PostgreSQL» | قواعدُ الترجمةِ والتجميدِ لكلِّ سبب، لا معرّفَ هويّة، الميكروثانية، البصمات، القراءةُ فقط، ولقطةُ المصدرِ تكشفُ تغييرَ ميكروثانيةٍ واحدة |
 | `wasla-core:tests/trust.test.ts` («answers every legacy write with 410 TRUST_MOVED and writes nothing») | Core CI | تجميدُ الكتابةِ القديمة (ADR 0039) |
 

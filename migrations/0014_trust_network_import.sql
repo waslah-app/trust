@@ -39,6 +39,8 @@ create table if not exists trust_network_import_run (
   finished_at    timestamptz,
   last_error     text check (last_error is null or length(last_error) <= 300),
   summary        jsonb check (summary is null or jsonb_typeof(summary) = 'object'),
+  -- The operator declared an empty batch as expected (--allow-empty); without it an empty batch is refused before any write.
+  allow_empty    boolean not null default false,
   check ((state in ('completed', 'rolled_back')) = (finished_at is not null))
 );
 create unique index if not exists trust_network_import_run_one_open

@@ -18,16 +18,22 @@ import {
   BatchRefused,
   ImportBusy,
   SimulatedCrash,
-  importTrustNetwork,
+  importTrustNetwork as importRaw,
+  parseBatch,
   renderText,
   rollbackRun,
+  sha256,
   tableChecksum,
   type BatchTable,
+  type ImportOptions,
 } from "../../src/migration/trust-network-import.js";
 import { parseFault, trustNetworkImportMain } from "../../src/ops/trust-network-import.js";
 import { DATABASE_URL, REQUIRE_DATABASE, scratchSchema, type Scratch } from "./harness.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+
+/** الحالاتُ العامّةُ تستوردُ الدفعةَ التي «أخرجَها Core» نفسَها: البصمةُ المتوقَّعةُ بصمةُ النصِّ ذاتِه. حالاتُ 128-M1 تستعملُ `importRaw`. */
+const importTrustNetwork = (c: pg.Client, text: string, o: Omit<ImportOptions, "expectBatchSha256"> = {}) => importRaw(c, text, { expectBatchSha256: sha256(text), ...o });
 
 // ── عالمٌ اصطناعيّ ──────────────────────────────────────────────────────────
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -185,6 +191,116 @@ describe.skipIf(!DATABASE_URL && !REQUIRE_DATABASE)("trust-network-import [postg
     await scratch?.close();
   });
 
+  /** يشغّلُ واجهةَ العمليّاتِ داخلَ العمليّة ويلتقطُ المخرَجات. */
+  async function cli(argv: string[], env: Record<string, string | undefined> = { DATABASE_URL }): Promise<{ code: number; stderr: string; stdout: string }> {
+    let stdout = "";
+    let stderr = "";
+    const out = vi.spyOn(process.stdout, "write").mockImplementation((b) => ((stdout += String(b)), true));
+    const err = vi.spyOn(process.stderr, "write").mockImplementation((b) => ((stderr += String(b)), true));
+    try {
+      const code = await trustNetworkImportMain(argv, env, { options: `-c search_path=${scratch.schema},public` });
+      return { code, stdout, stderr };
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+  }
+
+  it("128-M1: binds the import to CORE's batch_sha256; a batch altered by one byte is refused before any write", async () => {
+    const before = await snapshot(c, [...DEST, ...LEDGER]);
+    const text = batchText();
+    const exported = sha256(text);
+    // بايتٌ واحدٌ زائد (مسافةٌ في JSON): المحتوى وبصماتُ الجداولِ كما هي، فلا يكشفُه إلّا ربطُ البصمة.
+    const altered = text.replace('\n  "source_system"', '\n   "source_system"');
+    expect(Buffer.byteLength(altered) - Buffer.byteLength(text)).toBe(1);
+    expect(() => parseBatch(altered)).not.toThrow();
+    await expect(importRaw(c, altered, { expectBatchSha256: exported, asOf: IMPORT_AS_OF })).rejects.toThrow(/does not match the expected/);
+    await expect(importRaw(c, text, { expectBatchSha256: undefined as unknown as string })).rejects.toThrow(/--expect-batch-sha256 is required/);
+    await expect(importRaw(c, text, { expectBatchSha256: exported.toUpperCase() })).rejects.toBeInstanceOf(BatchRefused);
+
+    const dir = mkdtempSync(join(tmpdir(), "trust-import-sha-"));
+    try {
+      writeFileSync(join(dir, "altered.json"), altered);
+      writeFileSync(join(dir, "batch.json"), text);
+      const missing = await cli(["import", "--batch", join(dir, "batch.json")]);
+      expect(missing.code).toBe(2);
+      expect(missing.stderr).toMatch(/--expect-batch-sha256 <64 hex> is required/);
+      const mismatch = await cli(["import", "--batch", join(dir, "altered.json"), "--expect-batch-sha256", exported]);
+      expect(mismatch.code).toBe(2);
+      expect(mismatch.stderr).toMatch(/does not match the expected/);
+      const verifyAltered = await cli(["verify", "--batch", join(dir, "altered.json"), "--expect-batch-sha256", exported]);
+      expect(verifyAltered.code).toBe(2);
+      expect(await snapshot(c, [...DEST, ...LEDGER])).toEqual(before);
+      // والدفعةُ الصحيحةُ ببصمتِها تُستورَد.
+      const ok = await cli(["import", "--batch", join(dir, "batch.json"), "--expect-batch-sha256", exported, "--as-of", IMPORT_AS_OF.toISOString()]);
+      expect(ok.code, ok.stderr).toBe(0);
+      const run = await c.query<{ batch_sha256: string }>(`select batch_sha256 from trust_network_import_run`);
+      expect(run.rows).toEqual([{ batch_sha256: exported }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("128-L1: an empty batch is refused (non-zero exit) unless --allow-empty, and the allowance is recorded in the ledger", async () => {
+    const before = await snapshot(c, [...DEST, ...LEDGER]);
+    const empty: Rows = { relationships: [], circles: [], circle_members: [], consent_log: [], endorsements: [] };
+    const text = batchText(empty, (b) => (b.accounts = []));
+    await expect(importTrustNetwork(c, text, { asOf: IMPORT_AS_OF })).rejects.toThrow(/batch is empty/);
+    const dir = mkdtempSync(join(tmpdir(), "trust-import-empty-"));
+    try {
+      writeFileSync(join(dir, "empty.json"), text);
+      const refused = await cli(["import", "--batch", join(dir, "empty.json"), "--expect-batch-sha256", sha256(text)]);
+      expect(refused.code).toBe(2);
+      expect(refused.stderr).toMatch(/batch is empty .*--allow-empty/);
+      expect(await snapshot(c, [...DEST, ...LEDGER])).toEqual(before);
+
+      const allowed = await cli(["import", "--batch", join(dir, "empty.json"), "--expect-batch-sha256", sha256(text), "--allow-empty", "--report-json", join(dir, "r.json")]);
+      expect(allowed.code, allowed.stderr).toBe(0);
+      expect(allowed.stdout).toContain("empty batch allowed (--allow-empty)");
+      const run = await c.query<{ state: string; allow_empty: boolean }>(`select state, allow_empty from trust_network_import_run`);
+      expect(run.rows).toEqual([{ state: "completed", allow_empty: true }]);
+      expect(await snapshot(c, DEST)).toEqual(Object.fromEntries(DEST.map((t) => [t, before[t]])));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    // دفعةٌ غيرُ فارغةٍ تُسجَّلُ allow_empty = false.
+    const full = batchText();
+    await importTrustNetwork(c, full, { asOf: IMPORT_AS_OF });
+    const runs = await c.query<{ allow_empty: boolean }>(`select allow_empty from trust_network_import_run where batch_sha256 = $1`, [sha256(full)]);
+    expect(runs.rows).toEqual([{ allow_empty: false }]);
+  });
+
+  it("128-M2: the CLI refuses any database host outside the allow-list, including ?host=, before connecting", async () => {
+    const before = await snapshot(c, [...DEST, ...LEDGER]);
+    const text = batchText();
+    const dir = mkdtempSync(join(tmpdir(), "trust-import-host-"));
+    try {
+      writeFileSync(join(dir, "batch.json"), text);
+      const sep = DATABASE_URL!.includes("?") ? "&" : "?";
+      const args = ["import", "--batch", join(dir, "batch.json"), "--expect-batch-sha256", sha256(text)];
+      for (const [url, pattern] of [
+        [`${DATABASE_URL}${sep}host=db.prod.example.invalid`, /host 'db.prod.example.invalid': not in the allow-list/],
+        [`${DATABASE_URL}${sep}hostaddr=10.0.0.5`, /hostaddr '10.0.0.5'/],
+        [DATABASE_URL!.replace(/@([^/:?]+)/, "@$1,db.prod.example.invalid"), /db.prod.example.invalid/],
+        [`${DATABASE_URL}${sep}host=%2Fcloudsql%2Fproj`, /unix-socket/],
+        ["postgres://u:p@db.prod.example.invalid:5432/trust", /db.prod.example.invalid/],
+      ] as const) {
+        const r = await cli(args, { DATABASE_URL: url });
+        expect(r.code, url).toBe(2);
+        expect(r.stderr, url).toMatch(pattern);
+      }
+      for (const cmd of [["status"], ["rollback", "--run", "00000000-0000-4000-8000-000000000000"]]) {
+        expect((await cli(cmd, { DATABASE_URL: `${DATABASE_URL}${sep}host=db.prod.example.invalid` })).code).toBe(2);
+      }
+      // قائمةُ السماحِ صريحة: اسمٌ مضافٌ يُقبَلُ هو وحدَه، والإضافةُ لا تفتحُ غيرَه.
+      const allowOther = await cli(args, { DATABASE_URL: `${DATABASE_URL}${sep}host=db.prod.example.invalid`, TRUST_IMPORT_ALLOWED_HOSTS: "trust-db.internal" });
+      expect(allowOther.code).toBe(2);
+      expect(await snapshot(c, [...DEST, ...LEDGER])).toEqual(before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a malformed or tampered batch before writing anything", async () => {
     const before = await snapshot(c, [...DEST, ...LEDGER]);
     const rows = syntheticRows();
@@ -293,12 +409,12 @@ describe.skipIf(!DATABASE_URL && !REQUIRE_DATABASE)("trust-network-import [postg
       const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       try {
         const code = await trustNetworkImportMain(
-          ["import", "--batch", join(dir, "batch.json"), "--as-of", IMPORT_AS_OF.toISOString(), "--report-json", join(dir, "r.json"), "--report-text", join(dir, "r.txt")],
+          ["import", "--batch", join(dir, "batch.json"), "--expect-batch-sha256", sha256(text), "--as-of", IMPORT_AS_OF.toISOString(), "--report-json", join(dir, "r.json"), "--report-text", join(dir, "r.txt")],
           { DATABASE_URL },
           { options: `-c search_path=${scratch.schema},public` },
         );
         expect(code).toBe(0);
-        expect(await trustNetworkImportMain(["verify", "--batch", join(dir, "batch.json"), "--run", first.run_id], { DATABASE_URL }, { options: `-c search_path=${scratch.schema},public` })).toBe(0);
+        expect(await trustNetworkImportMain(["verify", "--batch", join(dir, "batch.json"), "--expect-batch-sha256", sha256(text), "--run", first.run_id], { DATABASE_URL }, { options: `-c search_path=${scratch.schema},public` })).toBe(0);
       } finally {
         out.mockRestore();
         err.mockRestore();
@@ -418,16 +534,17 @@ describe.skipIf(!DATABASE_URL && !REQUIRE_DATABASE)("trust-network-import [postg
       const dir = mkdtempSync(join(tmpdir(), "trust-import-kill-"));
       try {
         const file = join(dir, "batch.json");
-        writeFileSync(file, batchText());
+        const text = batchText();
+        writeFileSync(file, text);
         const env = { ...process.env, DATABASE_URL, PGOPTIONS: `-c search_path=${scratch.schema},public`, TRUST_IMPORT_FAULT: "crash:circle_members:1", NODE_ENV: "test" };
-        const child = spawnSync(process.execPath, [join(outDir, "ops", "trust-network-import.js"), "import", "--batch", file, "--as-of", IMPORT_AS_OF.toISOString(), "--chunk-size", "1"], { env, encoding: "utf8" });
+        const child = spawnSync(process.execPath, [join(outDir, "ops", "trust-network-import.js"), "import", "--batch", file, "--expect-batch-sha256", sha256(text), "--as-of", IMPORT_AS_OF.toISOString(), "--chunk-size", "1"], { env, encoding: "utf8" });
         expect(child.signal, child.stderr).toBe("SIGKILL");
         expect(await count(c, "circles")).toBe(1);
         expect(await count(c, "circle_members")).toBe(1);
         expect(await count(c, "circle_consent_log")).toBe(0);
         const { TRUST_IMPORT_FAULT: _f, ...clean } = env;
         void _f;
-        const done = spawnSync(process.execPath, [join(outDir, "ops", "trust-network-import.js"), "import", "--batch", file, "--as-of", IMPORT_AS_OF.toISOString(), "--report-json", join(dir, "r.json")], { env: clean, encoding: "utf8" });
+        const done = spawnSync(process.execPath, [join(outDir, "ops", "trust-network-import.js"), "import", "--batch", file, "--expect-batch-sha256", sha256(text), "--as-of", IMPORT_AS_OF.toISOString(), "--report-json", join(dir, "r.json")], { env: clean, encoding: "utf8" });
         expect(done.status, done.stderr).toBe(0);
         expect(done.stdout).toContain("→ OK");
         expect(done.stderr).toMatch(/resumed \(attempt 2\)/);

@@ -5,22 +5,28 @@
  * ينتمي إلى: ops
  *
  * الاستعمال:
- *   node dist/ops/trust-network-import.js import   --batch <file> [--dry-run] [--as-of <iso>] [--chunk-size <n>]
- *                                                  [--report-json <file>] [--report-text <file>]
- *   node dist/ops/trust-network-import.js verify   --batch <file> [--run <run_id>]
+ *   node dist/ops/trust-network-import.js import   --batch <file> --expect-batch-sha256 <hex> [--allow-empty] [--dry-run]
+ *                                                  [--as-of <iso>] [--chunk-size <n>] [--report-json <file>] [--report-text <file>]
+ *   node dist/ops/trust-network-import.js verify   --batch <file> --expect-batch-sha256 <hex> [--run <run_id>]
  *   node dist/ops/trust-network-import.js rollback --run <run_id>
  *   node dist/ops/trust-network-import.js status
  *
+ * `--expect-batch-sha256` إلزاميّ: `batch_sha256` الذي طبعَه مُصدِّرُ Core؛ أيُّ بايتٍ مختلفٍ في الملفِّ رفض (128-M1).
+ * دفعةٌ فارغةٌ مرفوضةٌ ما لم يُمرَّرْ `--allow-empty`، ويُسجَّلُ التصريحُ في الدفتر (128-L1).
+ * حارسُ المضيف (128-M2): `DATABASE_URL` يُقرأُ كما يقرؤه `pg` (`?host=`، قائمةُ مضيفين، مقبس، `PGHOST`/`PGHOSTADDR`)، وكلُّ هدفٍ
+ * يجبُ أن يكونَ في قائمةِ السماح: الحلقةُ المحلّيّة، وما يُضيفُه `TRUST_IMPORT_ALLOWED_HOSTS` صراحةً. الرفضُ قبلَ أيِّ اتّصال.
  * رموزُ الخروج: 0 نجاح · 1 تعذّرُ القاعدة · 2 استعمالٌ خاطئٌ أو دفعةٌ مرفوضة · 3 فحوصُ الإثباتِ فشلت · 4 مستورِدٌ آخرُ يعمل.
  * حقنُ العطلِ للاختبار: `TRUST_IMPORT_FAULT=crash:<phase>:<n>` (SIGKILL بعدَ التزامِ القطعةِ n) أو `throw:<phase>:<n>`
  * (فشلُ الوجهةِ داخلَ القطعةِ n)؛ مرفوضٌ حينَ `NODE_ENV=production`.
  */
 import { readFile, writeFile } from "node:fs/promises";
 import pg from "pg";
+import { HostRefused, assertAllowedDatabaseHost } from "../migration/database-host-guard.js";
 import {
   BatchRefused,
   ImportBusy,
   PHASES,
+  assertExpectedBatch,
   importTrustNetwork,
   parseBatch,
   renderText,
@@ -49,7 +55,8 @@ export function parseFault(spec: string | undefined, env: Readonly<Record<string
   };
 }
 
-const USAGE = "usage: DATABASE_URL=… trust-network-import import|verify|rollback|status [--batch <file>] [--run <id>] [--dry-run]\n";
+const USAGE =
+  "usage: DATABASE_URL=… trust-network-import import|verify --batch <file> --expect-batch-sha256 <hex> [--allow-empty] [--dry-run] [--run <id>] | rollback --run <id> | status\n";
 
 export async function trustNetworkImportMain(
   argv: readonly string[],
@@ -70,6 +77,11 @@ export async function trustNetworkImportMain(
   const batchPath = arg(argv, "--batch");
   const runId = arg(argv, "--run");
   if ((command === "import" || command === "verify") && !batchPath) return (process.stderr.write(USAGE), 2);
+  const expectSha = arg(argv, "--expect-batch-sha256");
+  if ((command === "import" || command === "verify") && (expectSha === undefined || !/^[0-9a-f]{64}$/.test(expectSha))) {
+    process.stderr.write("trust-network-import: --expect-batch-sha256 <64 hex> is required (the batch_sha256 CORE's exporter printed)\n");
+    return 2;
+  }
   if (command === "rollback" && !runId) return (process.stderr.write(USAGE), 2);
   const asOfText = arg(argv, "--as-of");
   const asOf = asOfText === undefined ? undefined : new Date(asOfText);
@@ -78,6 +90,14 @@ export async function trustNetworkImportMain(
   const chunkSize = chunkText === undefined ? undefined : Number(chunkText);
   if (chunkSize !== undefined && !(Number.isInteger(chunkSize) && chunkSize >= 1 && chunkSize <= 10_000)) {
     process.stderr.write("trust-network-import: --chunk-size must be 1..10000\n");
+    return 2;
+  }
+
+  try {
+    assertAllowedDatabaseHost(env.DATABASE_URL, env);
+  } catch (error) {
+    if (!(error instanceof HostRefused)) throw error;
+    process.stderr.write(`trust-network-import: ${error.message}\n`);
     return 2;
   }
 
@@ -98,12 +118,15 @@ export async function trustNetworkImportMain(
     }
     const text = await readFile(batchPath!, "utf8");
     if (command === "verify") {
+      assertExpectedBatch(text, expectSha);
       const { rows } = parseBatch(text);
       const result = await verifyImport(client, rows, runId ?? null);
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
       return result.ok ? 0 : 3;
     }
     const report = await importTrustNetwork(client, text, {
+      expectBatchSha256: expectSha!,
+      allowEmpty: argv.includes("--allow-empty"),
       dryRun: argv.includes("--dry-run"),
       ...(asOf ? { asOf } : {}),
       ...(chunkSize ? { chunkSize } : {}),
