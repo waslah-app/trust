@@ -19,8 +19,9 @@
 --
 -- source_row_key holds Trust account ids and CORE circle/consent uuids only (checked below).
 -- The destination tables (0001) are not altered, so the runtime and the schema-drift comparison
--- see the same shapes as before. Rollback of the schema: 0014_trust_network_import.down.sql
--- (db-migrate.mjs applies only NNNN_name.sql files, so the down file is never applied by `up`).
+-- see the same shapes as before. Rollback of the schema: migrations/down/0014_trust_network_import.down.sql
+-- (kept outside migrations/*.sql so that db-migrate.mjs, the compose smoke count and the
+-- schema-drift tool, which all read only the top level, never see it; applied by hand only).
 -- Rolling back imported *data* is `ops:trust-network-import rollback`, which uses the provenance.
 -- ============================================================================
 

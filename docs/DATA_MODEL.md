@@ -191,7 +191,7 @@ Core وحدَه، لا عبرَ هذا العمود.
 - **لا معرّفَ هويّةٍ من Core في أيِّ عمود**: `source_row_key` يحملُ معرّفاتِ حساباتِ Trust ومعرّفاتِ دوائرِ/موافقاتِ Core فقط.
 - الكتابة: `src/migration/trust-network-import.ts` عبرَ `npm run ops:trust-network-import`. الخريطةُ الكاملةُ والضمانات:
   `docs/migration/TRUST_NETWORK_IMPORT_MAPPING.md`.
-- التراجع: `0014_trust_network_import.down.sql` للمخطّط (`db-migrate` لا يطبّقُ ملفّاتِ `.down`)، و`ops:trust-network-import rollback`
+- التراجع: `migrations/down/0014_trust_network_import.down.sql` للمخطّط (خارجَ `migrations/*.sql`، فلا يراه `db-migrate` ولا عدُّ `compose-smoke` ولا أداةُ الانحراف؛ يُطبَّقُ يدويّاً)، و`ops:trust-network-import rollback`
   للبياناتِ المستورَدةِ بحسبِ سجلِّ المصدر. مُختبَرٌ على قواعدَ مؤقّتةٍ فقط.
 
 ## ٣. مخزنُ PostgreSQL

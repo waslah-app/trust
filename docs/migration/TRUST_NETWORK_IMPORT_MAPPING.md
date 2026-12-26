@@ -11,7 +11,7 @@
 | --- | --- | --- |
 | Core ([waslah-app/core#204](https://github.com/waslah-app/core/pull/204)) | `wasla-core:scripts/trust-network-export.mjs` (المنطق: `scripts/lib/trust-network-export.mjs`) | يقرأُ جداولَ `0023` الخمسةَ في معاملةٍ واحدةٍ `REPEATABLE READ READ ONLY`، ويترجمُ كلَّ `identity_id` إلى حسابِ Trust عبرَ `account_link` (`system = wasla-trust`، `status = active`) **وحدَه**، ويكتبُ دفعةً `wasla.trust-network-export.v1` لا تحملُ أيَّ معرّفِ هويّةٍ من Core (يفحصُ النصَّ قبلَ كتابتِه)، وتقريراً داخليّاً لـCore بالصفوفِ المجمَّدةِ بمفاتيحِ Core |
 | Trust | `src/migration/trust-network-import.ts` + `src/ops/trust-network-import.ts` (`npm run ops:trust-network-import`) | يتحقّقُ من الدفعة، ويطبّقُها على قاعدةِ Trust وحدَها بقطعٍ ذرّيّة، ويسجّلُ كلَّ شيءٍ في دفترِ `0014`، ويُثبتُ الوجهةَ أمامَ الدفعة، ويتراجعُ عن تشغيلٍ عندَ الطلب |
-| Trust | `migrations/0014_trust_network_import.sql` (+ `.down.sql` يدويّ) | الدفتر: `trust_network_import_run`، `_phase`، `_provenance`، `_circle_map`، `_issue` |
+| Trust | `migrations/0014_trust_network_import.sql` (+ `migrations/down/0014_trust_network_import.down.sql` يدويّ) | الدفتر: `trust_network_import_run`، `_phase`، `_provenance`، `_circle_map`، `_issue` |
 
 المستورِدُ **لا يتّصلُ بـCore أبداً**: يقرأُ ملفَّ الدفعة. لذلك لا يمكنُ لفشلِ الوجهةِ أن يمسَّ المصدر، ويُثبتُه الاختبار
 `tests/core-live/trust-network-migration.test.ts` (لقطةُ صفوفِ المصدرِ قبلَ الفشلِ وبعدَه وبعدَ الاستئناف متطابقة).
