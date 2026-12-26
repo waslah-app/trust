@@ -283,3 +283,7 @@ node tools/doc-gate/doc-gate.mjs --base origin/main --head HEAD --body-file pr-b
 ## اعتماد بصمة `ci.yml` لرفع تثبيت Core إلى `da9e2c5e` (2026-12-26، XPIN-02)
 
 أُضيفت البصمة `63660adaa74418e106a306793556325bdecc01135f5c6219f44075548205e2a4` إلى قائمة `pinned` لـ`.github/workflows/ci.yml` في `WORKFLOW_PINS.json`. هذه الخطوة الأولى فقط: لا يتغيّر ملف سير العمل هنا، والخطوة الثانية هي الطلب الذي يرفع `WASLA_CORE_SHA` ومرجع Core لفحص الانحراف إلى `da9e2c5e4a3796b7452ceab6129013d44ae1b54a` (الفرع `chore/core-pin-da9e2c5e`، الرأس `05440af5`). البصمة محسوبة على بايتات ذلك الفرع، وأي تعديل لاحق في `ci.yml` يغيّرها ويلغي الاعتماد.
+
+## اعتماد بصمة `ci.yml` لرفع تثبيت Core إلى `e5b93e68` (2026-12-26، XPIN-03)
+
+أُضيفت البصمة `248b87f20c8e6336584059df87cb219c54f07d7015d2377325ad71b45421a2f4` إلى قائمة `pinned` لـ`.github/workflows/ci.yml` في `WORKFLOW_PINS.json`. هذه الخطوة الأولى فقط: لا يتغيّر ملف سير العمل هنا. الخطوة الثانية ترفع `WASLA_CORE_SHA` ومرجع Core لفحص الانحراف من `da9e2c5e4a3796b7452ceab6129013d44ae1b54a` إلى `e5b93e683dc6fb5b771fb71290aa0934344c26e8` (الفرع `chore/core-pin-e5b93e68`)، وتغيّر سطرين فقط. البصمة محسوبة على بايتات ذلك الفرع، وأي تعديل لاحق في `ci.yml` يغيّرها ويلغي الاعتماد.
