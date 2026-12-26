@@ -26,14 +26,14 @@ describe("trust-network import database host guard", () => {
   it("reads ?host= the way pg does: it overrides the URL's host and is refused", () => {
     const url = "postgres://u:p@127.0.0.1:5432/trust?host=db.prod.example.com";
     expect(connectionTargets(url, {}).hosts).toEqual(["db.prod.example.com"]);
-    expect(() => assertAllowedDatabaseHost(url, {})).toThrow(/host 'db.prod.example.com': not in the allow-list/);
+    expect(() => assertAllowedDatabaseHost(url, {})).toThrow("host 'db.prod.example.com': not in the allow-list");
   });
 
   it("refuses a non-allowed ?hostaddr= and any non-allowed member of a host list", () => {
-    expect(() => assertAllowedDatabaseHost("postgres://u:p@127.0.0.1:5432/trust?hostaddr=10.0.0.5", {})).toThrow(/hostaddr '10.0.0.5'/);
-    expect(() => assertAllowedDatabaseHost("postgres://u:p@127.0.0.1:5432/trust?hostaddr=127.0.0.1,10.0.0.5", {})).toThrow(/hostaddr '10.0.0.5'/);
-    expect(() => assertAllowedDatabaseHost("postgres://u:p@127.0.0.1,db.prod.example.com:5432/trust", {})).toThrow(/db.prod.example.com/);
-    expect(() => assertAllowedDatabaseHost("postgres://u:p@localhost/trust?host=127.0.0.1,db.prod.example.com", {})).toThrow(/db.prod.example.com/);
+    expect(() => assertAllowedDatabaseHost("postgres://u:p@127.0.0.1:5432/trust?hostaddr=10.0.0.5", {})).toThrow("hostaddr '10.0.0.5'");
+    expect(() => assertAllowedDatabaseHost("postgres://u:p@127.0.0.1:5432/trust?hostaddr=127.0.0.1,10.0.0.5", {})).toThrow("hostaddr '10.0.0.5'");
+    expect(() => assertAllowedDatabaseHost("postgres://u:p@127.0.0.1,db.prod.example.com:5432/trust", {})).toThrow("db.prod.example.com");
+    expect(() => assertAllowedDatabaseHost("postgres://u:p@localhost/trust?host=127.0.0.1,db.prod.example.com", {})).toThrow("db.prod.example.com");
   });
 
   it("refuses unix-socket paths unless named in the allow-list", () => {
@@ -45,10 +45,10 @@ describe("trust-network import database host guard", () => {
 
   it("an empty URL host falls back to PGHOST, and PGHOSTADDR is checked", () => {
     process.env.PGHOST = "db.prod.example.com";
-    expect(() => assertAllowedDatabaseHost("postgres:///trust", {})).toThrow(/db.prod.example.com/);
+    expect(() => assertAllowedDatabaseHost("postgres:///trust", {})).toThrow("db.prod.example.com");
     process.env.PGHOST = "127.0.0.1";
     expect(() => assertAllowedDatabaseHost("postgres:///trust", {})).not.toThrow();
-    expect(() => assertAllowedDatabaseHost("postgres://u:p@127.0.0.1/trust", { PGHOSTADDR: "10.0.0.5" })).toThrow(/hostaddr '10.0.0.5'/);
+    expect(() => assertAllowedDatabaseHost("postgres://u:p@127.0.0.1/trust", { PGHOSTADDR: "10.0.0.5" })).toThrow("hostaddr '10.0.0.5'");
   });
 
   it("the allow-list is explicit: TRUST_IMPORT_ALLOWED_HOSTS admits exactly the hosts it names", () => {
@@ -56,7 +56,7 @@ describe("trust-network import database host guard", () => {
     expect(allowedHosts(env)).toEqual(["127.0.0.1", "localhost", "::1", "trust-db.internal", "10.0.0.7"]);
     expect(() => assertAllowedDatabaseHost("postgres://u:p@trust-db.internal/trust", env)).not.toThrow();
     expect(() => assertAllowedDatabaseHost("postgres://u:p@127.0.0.1/trust?hostaddr=10.0.0.7", env)).not.toThrow();
-    expect(() => assertAllowedDatabaseHost("postgres://u:p@trust-db.internal/trust?host=db.prod.example.com", env)).toThrow(/db.prod.example.com/);
+    expect(() => assertAllowedDatabaseHost("postgres://u:p@trust-db.internal/trust?host=db.prod.example.com", env)).toThrow("db.prod.example.com");
     expect(() => assertAllowedDatabaseHost("postgres://u:p@trust-db.internal.evil.example/trust", env)).toThrow(HostRefused);
   });
 });

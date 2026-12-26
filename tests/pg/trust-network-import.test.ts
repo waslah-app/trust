@@ -279,15 +279,15 @@ describe.skipIf(!DATABASE_URL && !REQUIRE_DATABASE)("trust-network-import [postg
       const sep = DATABASE_URL!.includes("?") ? "&" : "?";
       const args = ["import", "--batch", join(dir, "batch.json"), "--expect-batch-sha256", sha256(text)];
       for (const [url, pattern] of [
-        [`${DATABASE_URL}${sep}host=db.prod.example.invalid`, /host 'db.prod.example.invalid': not in the allow-list/],
-        [`${DATABASE_URL}${sep}hostaddr=10.0.0.5`, /hostaddr '10.0.0.5'/],
-        [DATABASE_URL!.replace(/@([^/:?]+)/, "@$1,db.prod.example.invalid"), /db.prod.example.invalid/],
-        [`${DATABASE_URL}${sep}host=%2Fcloudsql%2Fproj`, /unix-socket/],
-        ["postgres://u:p@db.prod.example.invalid:5432/trust", /db.prod.example.invalid/],
+        [`${DATABASE_URL}${sep}host=db.prod.example.invalid`, "host 'db.prod.example.invalid': not in the allow-list"],
+        [`${DATABASE_URL}${sep}hostaddr=10.0.0.5`, "hostaddr '10.0.0.5'"],
+        [DATABASE_URL!.replace(/@([^/:?]+)/, "@$1,db.prod.example.invalid"), "db.prod.example.invalid"],
+        [`${DATABASE_URL}${sep}host=%2Fcloudsql%2Fproj`, "unix-socket"],
+        ["postgres://u:p@db.prod.example.invalid:5432/trust", "db.prod.example.invalid"],
       ] as const) {
         const r = await cli(args, { DATABASE_URL: url });
         expect(r.code, url).toBe(2);
-        expect(r.stderr, url).toMatch(pattern);
+        expect(r.stderr, url).toContain(pattern);
       }
       for (const cmd of [["status"], ["rollback", "--run", "00000000-0000-4000-8000-000000000000"]]) {
         expect((await cli(cmd, { DATABASE_URL: `${DATABASE_URL}${sep}host=db.prod.example.invalid` })).code).toBe(2);
