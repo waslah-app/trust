@@ -25,6 +25,7 @@ import { createCoreEventReceiver } from "../../src/events/receiver.js";
 import type { IdentityVerificationSink } from "../../src/events/core-identity.js";
 import { createPgTrustStore } from "../../src/trust/store/pg.js";
 import { WASLA_CODE_RANDOM_BYTES, waslaCodeFromBytes } from "../../src/domain/wasla-code.js";
+import { forwardOptions, originFormPath } from "./origin-form.js";
 
 const CORE = process.env.CORE_LIVE_URL;
 const CORE_DB = process.env.CORE_LIVE_DATABASE_URL;
@@ -149,7 +150,13 @@ describe.skipIf(!LIVE)("Trust ↔ real CORE: core.identity.verified over CORE's 
       req.on("data", (c: Buffer) => chunks.push(c));
       req.on("end", () => {
         const body = Buffer.concat(chunks);
-        const inner = httpRequest(new URL(req.url ?? "/", trustUrl), { method: req.method, headers: req.headers }, (up) => {
+        const path = originFormPath(req.url);
+        if (path === null) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end('{"code":"tap_non_origin_form"}');
+          return;
+        }
+        const inner = httpRequest(forwardOptions(trustUrl, path, { method: req.method, headers: req.headers }), (up) => {
           const out: Buffer[] = [];
           up.on("data", (c: Buffer) => out.push(c));
           up.on("end", () => {
