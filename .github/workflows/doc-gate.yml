@@ -30,9 +30,15 @@ permissions:
   pull-requests: read
   issues: read
 
+# Issue #129 (2026-12-27): one group per head SHA, and runs are never cancelled. doc-gate-integrity
+# publishes its verdict through the Checks API and GitHub files it into the commit's EARLIEST Actions
+# check suite. With `cancel-in-progress: true`, editing the PR body while the first run was running
+# cancelled that run, so the verdict landed in a cancelled suite and the ruleset kept answering
+# "expected" (trust#52, trust#125). Per SHA, the first run of a commit has nothing ahead of it, so it
+# is never pending and never cancelled. Later edits queue behind it and judge the current body.
 concurrency:
-  group: doc-gate-${{ github.event.pull_request.number || github.event.merge_group.head_ref }}
-  cancel-in-progress: true
+  group: doc-gate-${{ github.event.pull_request.number || github.event.merge_group.head_ref }}-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+  cancel-in-progress: false
 
 jobs:
   doc-gate:
