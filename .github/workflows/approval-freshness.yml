@@ -1,0 +1,78 @@
+# Ported from waslah-app/core (.github/workflows/approval-freshness.yml at fb3a15b5), P1-1 (DIR-2026-12-27-06/07).
+#
+# R4-G1 (2026-12-26): an approval counts only for the head it was submitted on.
+# Measured on core#203 / core#205 / tools#59 / trust#127: GitHub keeps an approval across a push that leaves the
+# PR diff unchanged ("merge main into branch"), even with dismiss_stale_reviews_on_push and
+# require_last_push_approval, and rewrites the review's commit_id to the new head. So "commit_id == head" is not proof.
+#
+# Verdict, per code owner other than the PR author (latest APPROVED / CHANGES_REQUESTED / DISMISSED review):
+#   - CHANGES_REQUESTED as any reviewer's latest decision          -> fail
+#   - an APPROVED review submitted AFTER the head reached GitHub   -> pass   (earliest check_suite.created_at on the SHA)
+#   - only APPROVED reviews submitted BEFORE the head arrived      -> fail   (stale approval: the case this check exists for)
+#   - no approval at all yet                                        -> pass with a notice
+# ONE DELIBERATE DIFFERENCE FROM CORE: Core fails the last case too. Here it passes, because this check measures the
+# freshness of an approval, not its existence; existence is enforced by the ruleset's required_approving_review_count.
+# (Acceptance criterion 4 of DIR-2026-12-27-07: no failure on a PR nobody has reviewed yet.)
+#
+# 206-L3: the verdict is produced ONLY here, on `pull_request`. Review events are handled by
+# approval-freshness-retrigger.yml, which re-runs THIS run, so the one `approval-freshness` check on the head is
+# replaced, not duplicated. Separate files on purpose: a job skipped by `if:` still reports a check run under its
+# name with conclusion "skipped", which a required check would accept.
+# It is NOT a required check. Making it required is an owner decision (D13); this file does not change any ruleset.
+name: approval-freshness
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions: {}
+jobs:
+  approval-freshness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - name: Fresh independent approval for the current head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          pr=$(gh api "repos/$REPO/pulls/$PR")
+          head=$(jq -r .head.sha <<<"$pr"); author=$(jq -r .user.login <<<"$pr")
+          # 206-L4: base from the live PR, not the event payload — a retrigger re-runs the original run, whose
+          #   payload keeps the old base after a stacked PR is retargeted to main.
+          BASE_REF=$(jq -r .base.ref <<<"$pr")
+          [ -n "$BASE_REF" ] && [ "$BASE_REF" != null ] || { echo "::error::cannot read the PR base branch"; exit 1; }
+          # 206-L2: reviewers = users in CODEOWNERS of the BASE branch (a PR cannot add itself as reviewer).
+          #   GitHub reads the first of .github/, root, docs/ (Market keeps it at the root).
+          co=""
+          for path in .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS; do
+            b64=$(gh api "repos/$REPO/contents/$path?ref=$BASE_REF" --jq .content 2>/dev/null) || continue
+            co=$(printf '%s' "$b64" | base64 -d)
+            [ -n "$co" ] && { echo "code owners from $path@$BASE_REF"; break; }
+          done
+          owners=$(printf '%s\n' "$co" | sed 's/#.*//' | tr ' \t' '\n\n' | sed -n 's/^@\([A-Za-z0-9-]*\)$/\1/p' | sort -u)
+          [ -n "$owners" ] || { echo "::error::no user code owners in CODEOWNERS@$BASE_REF"; exit 1; }
+          # 206-L1: all check suites (paginated).
+          arrived=$(gh api --paginate "repos/$REPO/commits/$head/check-suites?per_page=100" --jq '.check_suites[].created_at' | sort | head -n1)
+          [ -n "$arrived" ] || { echo "::error::cannot determine when $head reached GitHub"; exit 1; }
+          reviews=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" --jq '.[]' | jq -s .)
+          ok=no; stale=no
+          for who in $owners; do
+            [ "$who" = "$author" ] && continue
+            last=$(jq -r --arg w "$who" '[.[]|select(.user.login==$w and (.state=="APPROVED" or .state=="CHANGES_REQUESTED" or .state=="DISMISSED"))]|last|"\(.state) \(.submitted_at)"' <<<"$reviews")
+            state=${last% *}; at=${last#* }
+            echo "reviewer=$who last=$state@$at head=$head head_arrived=$arrived"
+            [ "$state" = CHANGES_REQUESTED ] && { echo "::error::$who requested changes"; exit 1; }
+            if [ "$state" = APPROVED ]; then
+              if [[ "$at" > "$arrived" ]]; then ok=yes; else stale=yes; fi
+            fi
+          done
+          if [ "$ok" = yes ]; then echo "R4-G1: fresh approval present for $head"; exit 0; fi
+          if [ "$stale" = yes ]; then
+            echo "::error::approval predates head $head (arrived $arrived); re-review required (R4-G1)"; exit 1
+          fi
+          echo "::notice::no independent approval yet for $head; nothing is stale (the required review count is enforced by the ruleset, not by this check)"
