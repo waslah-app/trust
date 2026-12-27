@@ -21,6 +21,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AuthUnavailable, coreSessionAuthenticator } from "../../src/http/auth.js";
 import { createTrustServer } from "../../src/http/app.js";
 import { createMemoryTrustStore } from "../../src/trust/store/memory.js";
+import { forwardOptions, originFormPath } from "./origin-form.js";
 
 const CORE = process.env.CORE_LIVE_URL;
 const CORE_DB = process.env.CORE_LIVE_DATABASE_URL;
@@ -209,7 +210,12 @@ describe.skipIf(!CORE)("Trust ↔ real CORE: bearer verification", () => {
 
   it("an unexpected answer in front of real CORE (proxy rewrites 200 to a non-principal body) is 503", async () => {
     const proxy = createServer((req, res) => {
-      const upstream = httpRequest(new URL(req.url ?? "/", CORE), { method: req.method, headers: req.headers }, (up) => {
+      const path = originFormPath(req.url);
+      if (path === null) {
+        res.writeHead(400).end();
+        return;
+      }
+      const upstream = httpRequest(forwardOptions(CORE!, path, { method: req.method, headers: req.headers }), (up) => {
         up.resume();
         up.on("end", () => {
           res.writeHead(200, { "content-type": "text/html" });
