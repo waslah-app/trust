@@ -18,14 +18,16 @@
 # approval-freshness-retrigger.yml, which re-runs THIS run, so the one `approval-freshness` check on the head is
 # replaced, not duplicated. Separate files on purpose: a job skipped by `if:` still reports a check run under its
 # name with conclusion "skipped", which a required check would accept.
-# Arrival (DIR-2026-12-27-09 §3): the later of
-#   (a) the earliest check_suite.created_at on the SHA (when the SHA reached GitHub; server-side), and
-#   (b) the latest created_at of a `pull_request` run of THIS workflow for the SHA (when GitHub delivered a PR event
-#       carrying it; a re-run keeps created_at, measured on trust run 52187835436 attempt 3).
-# (a) alone predates the PR when the SHA was pushed elsewhere first, so an approval older than the PR's head could
-# pass. (b) also covers a branch reset back to an older SHA (a new `synchronize` run). Taking the later is only ever
-# stricter. A `ready_for_review` or `reopened` event also moves (b), so an approval given before it must be renewed.
-# No `pull_request` run for the head yet -> fail-closed. Self-test: .github/approval-freshness-selftest.sh.
+# Arrival (DIR-2026-12-27-09 §3; PR isolation from the review of trust#139): the latest of
+#   (a) the earliest check_suite.created_at on the SHA (when the SHA reached GitHub; server-side),
+#   (b) the latest created_at of a `pull_request` run of THIS workflow on the SHA whose pull_requests[] lists THIS PR,
+#   (c) the created_at of THIS run, which must be a `pull_request` run on the PR's current head (its payload is this
+#       PR's event). A re-run keeps created_at (measured on trust run 52187835436 attempt 3).
+# (a) alone predates the PR when the SHA was pushed elsewhere first. (b) covers a branch reset back to an older SHA
+# (a new `synchronize` run). Runs of another PR on the same SHA are filtered out of (b), and (c) makes this PR's own
+# event mandatory evidence, so another PR's run can never stand in for this one. Taking the latest is only ever
+# stricter. A `ready_for_review` or `reopened` event also moves the arrival, so an approval before it must be renewed.
+# This run not a pull_request run on the current head -> fail-closed. Self-test: .github/approval-freshness-selftest.sh.
 # It is NOT a required check. Making it required is an owner decision (D13); this file does not change any ruleset.
 name: approval-freshness
 on:
@@ -70,11 +72,21 @@ jobs:
           suite=$(gh api --paginate "repos/$REPO/commits/$head/check-suites?per_page=100" --jq '.check_suites[].created_at' | sort | head -n1)
           [ -n "$suite" ] || { echo "::error::cannot determine when $head reached GitHub"; exit 1; }
           # DIR-09 §3: arrival to THIS PR, not to GitHub (see the header).
-          wf=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id)
-          seen=$(gh api --paginate "repos/$REPO/actions/workflows/$wf/runs?event=pull_request&head_sha=$head&per_page=100" --jq '.workflow_runs[].created_at' | sort | tail -n1)
-          [ -n "$seen" ] || { echo "::error::no pull_request run of this workflow for $head; cannot tell when it reached this PR"; exit 1; }
-          arrived=$suite; [[ "$seen" > "$arrived" ]] && arrived=$seen
-          echo "arrival: first_check_suite=$suite latest_pull_request_run=$seen -> $arrived"
+          # Review of #139 (skyosv10-art, 2026-12-28): the SHA alone does not identify the PR, so the evidence is
+          #   (c) this run: its payload is THIS PR's event; it must be a pull_request run on the current head, and
+          #   (b) only runs whose pull_requests[] lists THIS PR (pull_requests[] is the live set of open PRs for the
+          #       run's branch and SHA, so it is used as a filter only, never as proof by absence).
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]] || { echo "::error::bad PR number: $PR"; exit 1; }
+          cur=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '"\(.workflow_id) \(.event) \(.head_sha) \(.created_at)"')
+          read -r wf cur_event cur_sha cur_created <<<"$cur"
+          [ "$cur_event" = pull_request ] || { echo "::error::run $RUN_ID is a $cur_event run, not a pull_request run"; exit 1; }
+          [ "$cur_sha" = "$head" ] || { echo "::error::run $RUN_ID is for $cur_sha but the head of #$PR is $head; the run for the current head decides"; exit 1; }
+          [ -n "$cur_created" ] && [ "$cur_created" != null ] || { echo "::error::cannot read when run $RUN_ID was created"; exit 1; }
+          seen=$(gh api --paginate "repos/$REPO/actions/workflows/$wf/runs?event=pull_request&head_sha=$head&per_page=100" \
+            --jq ".workflow_runs[] | select(any(.pull_requests[]?; .number == $PR)) | .created_at" | sort | tail -n1)
+          arrived=$suite
+          for t in $seen $cur_created; do [[ "$t" > "$arrived" ]] && arrived=$t; done
+          echo "arrival: first_check_suite=$suite this_run=$cur_created latest_run_of_pr_$PR=${seen:-none} -> $arrived"
           reviews=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" --jq '.[]' | jq -s .)
           ok=no; stale=no
           for who in $owners; do
