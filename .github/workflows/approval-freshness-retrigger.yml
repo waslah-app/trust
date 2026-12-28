@@ -1,0 +1,41 @@
+# Ported from waslah-app/core (.github/workflows/approval-freshness-retrigger.yml at fb3a15b5) unchanged, P1-1.
+# R4-G1 / 206-L3: on every review event, re-run the `pull_request` run of approval-freshness.yml for the current
+# head, so its single `approval-freshness` check re-evaluates the reviews. This workflow reports no verdict itself.
+name: approval-freshness-retrigger
+on:
+  pull_request_review:
+    types: [submitted, dismissed, edited]
+permissions: {}
+jobs:
+  approval-freshness-retrigger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: approval-freshness-retrigger-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      actions: write
+    steps:
+      - name: Re-run the pull_request verdict for the current head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Every pull_request run on this head is re-run (one push can start more than one; seen on core#206 13a9af76),
+          # so no stale verdict stays on the head under the same name.
+          for i in $(seq 1 40); do
+            runs=$(gh api --paginate "repos/$REPO/actions/workflows/approval-freshness.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" \
+              --jq '.workflow_runs[] | "\(.id) \(.status)"')
+            [ -n "$runs" ] || { echo "::error::no pull_request run for $HEAD_SHA"; exit 1; }
+            if ! grep -qv ' completed$' <<<"$runs"; then
+              while read -r id _; do
+                gh api -X POST "repos/$REPO/actions/runs/$id/rerun" >/dev/null
+                echo "re-ran pull_request run $id for $HEAD_SHA"
+              done <<<"$runs"
+              exit 0
+            fi
+            echo "waiting for: $(grep -v ' completed$' <<<"$runs" | tr '\n' ' ')"; sleep 15
+          done
+          echo "::error::pull_request runs for $HEAD_SHA did not complete in time"; exit 1
