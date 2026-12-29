@@ -532,34 +532,53 @@ test("PROBE: main() on a rebased PR's old head publishes a failure verdict inste
 	assert.ok(out.includes(newHead));
 });
 
-// ── 1.2.2: a pending verdict is never published; stale in-progress verdicts are completed ──
+// ── 1.2.2 / 1.4.0: a pending verdict is never published; a completed one is a commit status ──
 
 test("publishPlan: pending verdict publishes nothing (a missing required check blocks the same way)", () => {
-	assert.deepEqual(
-		publishPlan({ conclusion: null, existing: [{ id: 1, status: "in_progress", app: { slug: "github-actions" } }] }),
-		{ create: false, complete: [] },
-	);
+	assert.deepEqual(publishPlan({ conclusion: null }), { create: false });
 });
 
-test("publishPlan: completed verdict completes every stale GitHub Actions run of the same name", () => {
-	const existing = [
-		{ id: 1, status: "in_progress", app: { slug: "github-actions" } },
-		{ id: 2, status: "completed", conclusion: "success", app: { slug: "github-actions" } },
-		{ id: 3, status: "queued", app: { slug: "github-actions" } },
-		{ id: 4, status: "in_progress", app: { slug: "some-other-app" } },
-	];
+test("publishPlan: a completed verdict (success or failure) is published", () => {
 	for (const conclusion of ["success", "failure"])
-		assert.deepEqual(publishPlan({ conclusion, existing }), { create: true, complete: [1, 3] });
+		assert.deepEqual(publishPlan({ conclusion }), { create: true });
 });
 
-test("publishPlan: another app's run is never touched (it cannot be, and it is not ours to settle)", () => {
-	assert.deepEqual(
-		publishPlan({ conclusion: "success", existing: [{ id: 9, status: "in_progress", app: { slug: "evil" } }] }),
-		{ create: true, complete: [] },
-	);
+test("1.4.0: the verdict status set by github-actions[bot] is not an impersonation", () => {
+	const d = evaluateDynamic({
+		pins: PINS,
+		headSha: "h".repeat(40),
+		checkRuns: [ok(1, "doc-gate"), ok(2, "doc-gate-selftest")],
+		suiteRuns: genuineSuite,
+		statuses: [{ context: "doc-gate-integrity", state: "success", creator: { login: "github-actions[bot]" } }],
+	});
+	assert.deepEqual(d.errors, []);
 });
 
-test("PROBE: main() publishes a completed verdict and completes the stale in-progress run left on the head", async () => {
+test("1.4.0: a doc-gate-integrity status from anyone but github-actions[bot] → fail", () => {
+	for (const login of ["someone", "github-actions", "dependabot[bot]"]) {
+		const d = evaluateDynamic({
+			pins: PINS,
+			headSha: "h".repeat(40),
+			checkRuns: [ok(1, "doc-gate"), ok(2, "doc-gate-selftest")],
+			suiteRuns: genuineSuite,
+			statuses: [{ context: "doc-gate-integrity", state: "success", creator: { login } }],
+		});
+		assert.match(d.errors.join("\n"), /impersonation/, login);
+	}
+});
+
+test("1.4.0: github-actions[bot] may not set the other protected names as statuses", () => {
+	const d = evaluateDynamic({
+		pins: PINS,
+		headSha: "h".repeat(40),
+		checkRuns: [ok(1, "doc-gate"), ok(2, "doc-gate-selftest")],
+		suiteRuns: genuineSuite,
+		statuses: [{ context: "doc-gate", state: "success", creator: { login: "github-actions[bot]" } }],
+	});
+	assert.match(d.errors.join("\n"), /commit status/);
+});
+
+test("PROBE: main() publishes one commit status (fail-closed for an unreadable head) and touches no check run", async () => {
 	const { mkdtempSync, mkdirSync, writeFileSync, copyFileSync } = await import("node:fs");
 	const { tmpdir } = await import("node:os");
 	const { execFileSync } = await import("node:child_process");
@@ -612,13 +631,12 @@ test("PROBE: main() publishes a completed verdict and completes the stale in-pro
 	assert.equal(code, 0);
 	const posts = calls.filter((c) => c.method === "POST");
 	assert.equal(posts.length, 1, "exactly one verdict is created");
-	assert.equal(posts[0].body.status, "completed");
-	assert.equal(posts[0].body.conclusion, "failure", "an unreadable head is still fail-closed");
-	const patches = calls.filter((c) => c.method === "PATCH");
-	assert.deepEqual(patches.map((c) => c.url.replace(/^.*check-runs\//, "")), ["41"], "only the stale run is completed");
-	assert.equal(patches[0].body.status, "completed");
-	assert.equal(patches[0].body.conclusion, "failure");
-	assert.ok(!("head_sha" in patches[0].body) && !("name" in patches[0].body));
+	assert.match(posts[0].url, new RegExp(`/repos/o/r/statuses/${oldHead}$`), "the verdict is a commit status on the judged head");
+	assert.equal(posts[0].body.context, "doc-gate-integrity");
+	assert.equal(posts[0].body.state, "failure", "an unreadable head is still fail-closed");
+	assert.ok(posts[0].body.description.length <= 140);
+	assert.equal(calls.filter((c) => c.method === "PATCH").length, 0, "no check run is created or patched");
+	assert.ok(!calls.some((c) => /check-runs/.test(c.url) && c.method !== "GET"), "no write to the Checks API");
 	assert.ok(!calls.some((c) => c.body?.status === "in_progress"), "no in_progress check run is ever written");
 });
 
@@ -721,11 +739,12 @@ test("PROBE: main() on a merge_group run publishes success on the queue head onl
 	const good = await mergeGroupMain("merge_group", (b) => `gh-readonly-queue/main/pr-7-${b}`);
 	assert.equal(good.code, 0);
 	assert.equal(good.posts.length, 1);
-	assert.equal(good.posts[0].body.conclusion, "success", JSON.stringify(good.posts[0].body.output));
+	assert.equal(good.posts[0].body.state, "success", JSON.stringify(good.posts[0].body));
+	assert.match(good.posts[0].url, /\/statuses\//);
 	assert.ok(!good.calls.some((c) => /\/pulls\?state=open/.test(c.url)), "a queue head is never matched to an open PR by SHA");
 	const forged = await mergeGroupMain("pull_request", (b) => `gh-readonly-queue/main/pr-7-${b}`);
 	assert.equal(forged.posts.length, 1);
-	assert.equal(forged.posts[0].body.conclusion, "failure");
+	assert.equal(forged.posts[0].body.state, "failure");
 });
 test("PROBE: main() refuses a merge_group run on a branch that is not a merge-queue ref (no verdict, exit 2)", async () => {
 	const r = await mergeGroupMain("merge_group", () => "feat/not-a-queue");

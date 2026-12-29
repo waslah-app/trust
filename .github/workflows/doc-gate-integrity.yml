@@ -6,10 +6,13 @@
 #   * triggered by `workflow_run` when the workflow named `doc-gate` completes. GitHub runs a
 #     workflow_run workflow from the DEFAULT BRANCH, so no PR can change the verifier that judges it;
 #   * checks out the default branch only and reads the PR head as data (git show) — PR code is never run;
-#   * publishes the check run `doc-gate-integrity` on the PR head SHA; the default-branch ruleset
-#     requires it with the source app pinned to GitHub Actions (integration_id 15368);
+#   * publishes `doc-gate-integrity` as a COMMIT STATUS on the PR head SHA (integrity.mjs 1.4.0); the
+#     default-branch ruleset requires it with the source app pinned to GitHub Actions (integration_id
+#     15368). Not a check run: a GITHUB_TOKEN check run created through the API lands in an arbitrary
+#     older check suite and then stays "Expected" (trust#52, #125, #139; GitHub Docs, "Troubleshooting
+#     required status checks");
 #   * this file and doc-gate.yml are pinned by SHA-256 in tools/doc-gate/WORKFLOW_PINS.json (base branch).
-#   * it is the ONLY workflow allowed to hold `checks: write`; the verifier rejects any other workflow
+#   * it is the ONLY workflow allowed to hold `statuses: write`; the verifier rejects any other workflow
 #     that requests checks/statuses write or names a job like a protected check.
 name: doc-gate-integrity
 
@@ -21,7 +24,7 @@ on:
 permissions:
   contents: read
   actions: read
-  checks: write
+  statuses: write
   pull-requests: read
   # `statuses: read` was needed only while Trust was private (2026-12-07). It is public again
   # (2026-12-08) and the statuses endpoint answers anonymously, so the scope is not requested.

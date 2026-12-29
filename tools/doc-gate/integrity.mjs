@@ -15,10 +15,16 @@
  *   * it is started by `workflow_run` (after the workflow named `doc-gate` completes). GitHub runs a
  *     `workflow_run` workflow from the DEFAULT BRANCH — the PR cannot change the verifier that judges it;
  *   * it never executes PR code: the PR head is only read as data (`git show <sha>:<path>`);
- *   * it publishes the check run `doc-gate-integrity` on the PR head SHA, which the default-branch
- *     ruleset requires (source app pinned to GitHub Actions, integration_id 15368).
+ *   * it publishes the verdict `doc-gate-integrity` as a COMMIT STATUS on the PR head SHA, which the
+ *     default-branch ruleset requires (source app pinned to GitHub Actions, integration_id 15368).
+ *     1.4.0: a commit status, not a check run. A check run created with GITHUB_TOKEN through the REST
+ *     API is filed into an arbitrary existing Actions check suite on the commit (measured: the oldest),
+ *     and required checks only evaluate the LATEST suite of each workflow — so a verdict filed into a
+ *     suite of a workflow that later runs again on the same SHA (approval-freshness-retrigger on every
+ *     review, doc-gate on every edit) stays "Expected" although it succeeded (trust#52, #125, #139).
+ *     Commit statuses belong to no suite. GitHub Docs, "Troubleshooting required status checks".
  *
- * WHAT IT VERIFIES (all must hold, otherwise the check run concludes `failure`)
+ * WHAT IT VERIFIES (all must hold, otherwise the verdict is `failure`)
  *   1. Pinned workflows: every file listed in tools/doc-gate/WORKFLOW_PINS.json (read from the BASE
  *      branch, never from the PR) that is in effect for this PR has a SHA-256 listed there. A PR that
  *      changes .github/workflows/doc-gate.yml can therefore pass only if the exact new content was
@@ -34,7 +40,7 @@
  *      (1.3.0) for a Merge Queue head (`gh-readonly-queue/<base>/pr-<n>-<sha>`) the runs must instead
  *      come from a `merge_group` run of the same pinned path — each verdict accepts exactly one event;
  *      no check run with a protected name comes from any other workflow or app, and no commit status
- *      uses a protected name.
+ *      uses a protected name — except the verdict status itself when set by github-actions[bot].
  *
  * Zero dependencies. Node >= 18.
  *
@@ -49,9 +55,11 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, existsSync, appendFileSync } from "node:fs";
 
-export const INTEGRITY_VERSION = "1.3.0";
+export const INTEGRITY_VERSION = "1.4.0";
 export const PINS_PATH = "tools/doc-gate/WORKFLOW_PINS.json";
 const GITHUB_ACTIONS_APP = "github-actions";
+/** Creator login of a commit status set with a workflow's GITHUB_TOKEN. */
+export const GITHUB_ACTIONS_BOT = "github-actions[bot]";
 
 // ─────────────────── the verifier's own source (verification 5) ───────────────────
 // The judge cannot be rewritten by the case it judges. Every file that decides a verdict is listed
@@ -465,9 +473,12 @@ export function evaluateDynamic({
 		else notes.push(`genuine \`${name}\` succeeded (check run ${latest.id})`);
 	}
 	for (const s of statuses) {
+		// 1.4.0: the verdict itself is a commit status set by GitHub Actions (this verifier).
+		if (s.context === pins.verdictCheck && s.creator?.login === GITHUB_ACTIONS_BOT)
+			continue;
 		if (protectedSet.has(s.context))
 			errors.push(
-				`commit status \`${s.context}\` (state ${s.state}) was set by ${s.creator?.login || "?"} — protected names are published only as check runs by the gate; a status with this name is an impersonation attempt.`,
+				`commit status \`${s.context}\` (state ${s.state}) was set by ${s.creator?.login || "?"} — protected names are published only by the gate (the verdict only by github-actions[bot]); a status with this name from anyone else is an impersonation attempt.`,
 			);
 	}
 	return { errors, notes, pending };
@@ -510,15 +521,13 @@ export function headResolution({ headSha, present, prNumber, prHead }) {
  * (measured on wasla-trust#52, check run 149209998956). Now:
  *   - pending  → nothing is published. A missing required check blocks exactly like a pending one,
  *                and the genuine run's own completion always triggers the verdict that counts;
- *   - completed → the verdict is created, and every check run of the same name on the same head that
- *                GitHub Actions left `queued`/`in_progress` is completed with the same verdict.
+ *   - completed → the verdict is published.
+ * 1.4.0: the verdict is a commit status (see the header), so there is no queued/in-progress check run
+ * left to complete, and the verifier no longer needs `checks: write`.
  */
-export function publishPlan({ conclusion, existing = [], appSlug = GITHUB_ACTIONS_APP }) {
-	if (!conclusion) return { create: false, complete: [] };
-	const complete = existing
-		.filter((cr) => cr.status !== "completed" && cr.app?.slug === appSlug)
-		.map((cr) => cr.id);
-	return { create: true, complete };
+export function publishPlan({ conclusion }) {
+	// 1.4.0: a commit status has no in-progress state to settle, so only "publish or not" remains.
+	return { create: Boolean(conclusion) };
 }
 
 export function verdict(stat, dyn) {
@@ -696,12 +705,7 @@ export async function main(argv = process.argv.slice(2)) {
 			} catch {}
 		if (args.dryRun)
 			return conclusion === "success" || conclusion === null ? 0 : 1;
-		const existing = await paged(
-			token,
-			`/repos/${repo}/commits/${headSha}/check-runs?check_name=${encodeURIComponent(pinsName)}&filter=all&per_page=100`,
-			"check_runs",
-		);
-		const plan = publishPlan({ conclusion, existing });
+		const plan = publishPlan({ conclusion });
 		if (!plan.create) {
 			console.log(
 				"pending: nothing published; the genuine doc-gate run's completion triggers the verdict.",
@@ -709,32 +713,17 @@ export async function main(argv = process.argv.slice(2)) {
 			return 0;
 		}
 		const body = {
-			name: pinsName,
-			head_sha: headSha,
-			status: "completed",
-			conclusion,
-			output: { title, summary: summary.slice(0, 60000) },
+			state: conclusion === "success" ? "success" : "failure",
+			context: pinsName,
+			description: title.slice(0, 140),
 		};
 		if (process.env.GITHUB_SERVER_URL && process.env.GITHUB_RUN_ID)
-			body.details_url = `${process.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
-		await api(token, `/repos/${repo}/check-runs`, {
+			body.target_url = `${process.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+		await api(token, `/repos/${repo}/statuses/${headSha}`, {
 			method: "POST",
 			body: JSON.stringify(body),
 			headers: { "Content-Type": "application/json" },
 		});
-		for (const id of plan.complete) {
-			const { name: _n, head_sha: _h, ...patch } = body;
-			try {
-				await api(token, `/repos/${repo}/check-runs/${id}`, {
-					method: "PATCH",
-					body: JSON.stringify(patch),
-					headers: { "Content-Type": "application/json" },
-				});
-				console.log(`completed stale check run ${id} with the same verdict`);
-			} catch (e) {
-				console.error(`could not complete stale check run ${id}: ${e.message}`);
-			}
-		}
 		return 0;
 	};
 
