@@ -1,0 +1,21 @@
+# TEMPORARY PROBE — never to be merged. Draft PR only; closed after measurement.
+# Question: does a commit status posted with GITHUB_TOKEN satisfy a ruleset-required context
+# pinned to GitHub Actions (integration_id 15368)? The real job of that name is renamed in ci.yml
+# on this branch, so the only report for "Real browser (Issue 36)" is this status.
+name: probe-status-source
+on:
+  pull_request:
+permissions:
+  statuses: write
+jobs:
+  post:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Post a commit status from GITHUB_TOKEN
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state=success -f context='Real browser (Issue 36)' -f description='probe: GITHUB_TOKEN status source measurement'

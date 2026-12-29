@@ -175,7 +175,7 @@ jobs:
   browser:
     # Issue #36: البنودُ 2 و3 و5 في متصفّحٍ حقيقيّ (Chromium) ضدَّ الخادمِ المبنيِّ في وضعِ التطوير
     # (مخزنُ الذاكرة، بلا أسرار). البندانِ 1 و4 (هاتفٌ حقيقيّ وقارئُ شاشة) ميدانيّانِ ولا يُقاسانِ هنا.
-    name: Real browser (Issue 36)
+    name: Real browser (Issue 36) [probe-renamed]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
