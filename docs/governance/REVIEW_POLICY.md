@@ -50,7 +50,7 @@
 pagination.
 
 **الملفات:** `.github/workflows/approval-freshness.yml` و`.github/workflows/approval-freshness-retrigger.yml`، منقولان من
-`waslah-app/core` عند `fb3a15b5`. الثاني منقول كما هو.
+`waslah-app/core` عند `fb3a15b5`. الثاني منقول كما هو، ثم عُدّل في AF-ISO-02 (أدناه).
 
 **الحكم** لكل مالك كود في `CODEOWNERS` على فرع الأساس عدا مؤلف الطلب، بحسب آخر قرار له (APPROVED أو CHANGES_REQUESTED أو DISMISSED):
 
@@ -69,6 +69,12 @@ pagination.
 **الحدود** هي حدود Core نفسها: الـworkflow يُقرأ من رأس الطلب في `pull_request`، فتعديله يمر بمراجعة CODEOWNERS. وإعادة الفرع
 إلى SHA سبق وصوله تعيد وقت الوصول الأقدم لذلك SHA. و`approval-freshness-retrigger.yml` يملك `actions: write` وحده، ولا
 `checks: write` ولا `statuses: write`.
+
+**AF-ISO-02 (2026-12-28): إعادة التشغيل تقتصر على تشغيلات هذا الطلب.** حين يتشارك طلبان SHA واحدًا، يكون لكلٍّ منهما تشغيل `pull_request` وفحص `approval-freshness`. كان `approval-freshness-retrigger.yml` يعيد تشغيل كل تشغيلات الـSHA، فتعيد مراجعةُ طلبٍ تشغيلَ الطلب الآخر حتى بعد إغلاقه (FACT: tools#66 على `dda65007`).
+- صار لا يعيد إلا التشغيل الذي تذكر `pull_requests[]` فيه هذا الطلب، ورقم الطلب يُتحقق منه بـ`^[1-9][0-9]*$`. `pull_requests[]` حية، فيخرج منها المغلق والمدموج (FACT: تشغيلا tools#65 و#66 على `dda65007` يعيدان `[]`).
+- طلب من fork تكون `pull_requests[]` فيه فارغة، فتفشل إعادة التشغيل بلا حكم.
+- **الحد (NOT VERIFIED):** يبقى آخر check-run للطلب الآخر على الـSHA، وأيّ الاثنين يعتمده الـruleset غير مقيس. يُقاس في Core، حيث الفحص مطلوب (core#213).
+- الاختبار: `.github/approval-freshness-retrigger-selftest.sh` بـ7 حالات، يشغّله `approval-freshness-retrigger-selftest.yml` (غير مطلوب). الإصلاح 7/7، والنسخة السابقة 3/7 (FACT محليًا).
 
 **الأدلة:**
 - FACT (محاكاة محلية للسكربت نفسه بـ`gh` مزيّف، 7 حالات): حديثة → 0، قديمة → 1، لا موافقة → 0 مع إشعار،

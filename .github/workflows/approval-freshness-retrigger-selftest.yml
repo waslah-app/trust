@@ -1,0 +1,23 @@
+# Self-test of approval-freshness-retrigger.yml (AF-ISO-02, 2026-12-28): runs the workflow's own `run:` block against
+# a mocked `gh` (.github/approval-freshness-retrigger-selftest.sh). Runs only when the retrigger or its self-test
+# changes. Not required.
+name: approval-freshness-retrigger-selftest
+on:
+  pull_request:
+    paths:
+      - .github/workflows/approval-freshness-retrigger.yml
+      - .github/workflows/approval-freshness-retrigger-selftest.yml
+      - .github/approval-freshness-retrigger-selftest.sh
+permissions: {}
+jobs:
+  approval-freshness-retrigger-selftest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Which runs the retrigger re-runs (7 cases)
+        run: bash .github/approval-freshness-retrigger-selftest.sh .github/workflows/approval-freshness-retrigger.yml
