@@ -35,6 +35,13 @@
  *      come from a `merge_group` run of the same pinned path — each verdict accepts exactly one event;
  *      no check run with a protected name comes from any other workflow or app, and no commit status
  *      uses a protected name.
+ *   6. (1.4.0) Required CI contexts: every name in `ciRequired.checks` (WORKFLOW_PINS.json, base
+ *      branch) is also required by the ruleset. A check run with one of these names must come from
+ *      the GitHub Actions app, from a run of `ciRequired.workflow` (pinned) for the same event and
+ *      head SHA; a commit status with one of these names is refused whoever created it; and no
+ *      unpinned workflow may declare a job that could be published under one of these names.
+ *      Whether the CI jobs succeed is still decided by the ruleset, not here: this check only
+ *      decides where a result with a required name may come from.
  *
  * Zero dependencies. Node >= 18.
  *
@@ -49,7 +56,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, existsSync, appendFileSync } from "node:fs";
 
-export const INTEGRITY_VERSION = "1.3.0";
+export const INTEGRITY_VERSION = "1.4.0";
 export const PINS_PATH = "tools/doc-gate/WORKFLOW_PINS.json";
 const GITHUB_ACTIONS_APP = "github-actions";
 
@@ -278,6 +285,27 @@ export function validatePins(pins) {
 	for (const c of pins.genuine?.checks || [])
 		if (!pins.protectedNames?.includes(c))
 			errs.push(`genuine check ${c} must be in protectedNames`);
+	const ci = pins.ciRequired;
+	if (
+		!ci ||
+		typeof ci !== "object" ||
+		!ci.workflow ||
+		!Array.isArray(ci.checks) ||
+		!ci.checks.length ||
+		!ci.checks.every((c) => typeof c === "string" && c.length)
+	)
+		errs.push(
+			"`ciRequired.workflow` and `ciRequired.checks` are required (1.4.0): the required CI contexts must be named, or a result under those names could come from anywhere.",
+		);
+	else {
+		if (!pins.pinned?.[ci.workflow])
+			errs.push("`ciRequired.workflow` must itself be pinned");
+		for (const c of ci.checks)
+			if (pins.protectedNames?.includes(c))
+				errs.push(
+					`ciRequired check ${c} must not also be in protectedNames (different source workflow)`,
+				);
+	}
 	if (!pins.verifier || typeof pins.verifier !== "object")
 		errs.push(
 			"`verifier` is required: the judge's own source must be pinned, or a PR could rewrite it.",
@@ -378,10 +406,10 @@ export function evaluateStatic({ pins, pinnedState, workflows }) {
 	for (const [path, content] of Object.entries(workflows)) {
 		if (pins.pinned[path]) continue;
 		for (const j of jobNames(content)) {
-			for (const n of pins.protectedNames) {
+			for (const n of [...pins.protectedNames, ...(pins.ciRequired?.checks || [])]) {
 				if (nameCouldBe(j.name, n))
 					errors.push(
-						`${path}:${j.line} job \`${j.id}\` is published as \`${j.name}\`, which can impersonate the protected check \`${n}\`. Protected names: ${pins.protectedNames.join(", ")}.`,
+						`${path}:${j.line} job \`${j.id}\` is published as \`${j.name}\`, which can impersonate the protected check \`${n}\`. Protected names: ${[...pins.protectedNames, ...(pins.ciRequired?.checks || [])].join(", ")}.`,
 					);
 			}
 		}
@@ -468,6 +496,37 @@ export function evaluateDynamic({
 		if (protectedSet.has(s.context))
 			errors.push(
 				`commit status \`${s.context}\` (state ${s.state}) was set by ${s.creator?.login || "?"} — protected names are published only as check runs by the gate; a status with this name is an impersonation attempt.`,
+			);
+	}
+	// 1.4.0 — required CI contexts (verification 6).
+	const ciWf = pins.ciRequired.workflow;
+	const ciSet = new Set(pins.ciRequired.checks);
+	for (const cr of checkRuns) {
+		if (!ciSet.has(cr.name)) continue;
+		const slug = cr.app?.slug;
+		if (slug !== GITHUB_ACTIONS_APP) {
+			errors.push(
+				`check run \`${cr.name}\` (id ${cr.id}) was published by app \`${slug}\`, not by GitHub Actions — required CI contexts come only from ${ciWf}.`,
+			);
+			continue;
+		}
+		const run = suiteRuns[cr.check_suite?.id];
+		const path = run?.path ? String(run.path).replace(/@.*$/, "") : null;
+		if (
+			!run ||
+			path !== ciWf ||
+			run.event !== gateEvent ||
+			!run.head_sha ||
+			run.head_sha !== headSha
+		)
+			errors.push(
+				`check run \`${cr.name}\` (id ${cr.id}) does not come from a ${gateEvent} run of ${ciWf} on ${headSha.slice(0, 12)} (came from ${path || "an unknown workflow"}, event ${run?.event || "?"}, head ${run?.head_sha ? run.head_sha.slice(0, 12) : "?"}) — a required CI context from another source.`,
+			);
+	}
+	for (const s of statuses) {
+		if (ciSet.has(s.context))
+			errors.push(
+				`commit status \`${s.context}\` (state ${s.state}) was set by ${s.creator?.login || "?"} — this name is a required CI context, published only as a check run of ${ciWf}; a status with this name is refused whoever set it.`,
 			);
 	}
 	return { errors, notes, pending };
@@ -825,7 +884,11 @@ export async function main(argv = process.argv.slice(2)) {
 	);
 	const suiteRuns = {};
 	for (const cr of checkRuns) {
-		if (!pins.protectedNames.includes(cr.name) || cr.name === pins.verdictCheck)
+		const ciName = pins.ciRequired?.checks?.includes(cr.name);
+		if (
+			!ciName &&
+			(!pins.protectedNames.includes(cr.name) || cr.name === pins.verdictCheck)
+		)
 			continue;
 		const id = cr.check_suite?.id;
 		if (id == null || id in suiteRuns || cr.app?.slug !== GITHUB_ACTIONS_APP)
