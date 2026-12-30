@@ -35,6 +35,27 @@
  *      come from a `merge_group` run of the same pinned path — each verdict accepts exactly one event;
  *      no check run with a protected name comes from any other workflow or app, and no commit status
  *      uses a protected name.
+ *   7. (1.5.0) Base, fencing and the app verdict:
+ *      * a verdict is bound to a commit, not to a PR, so it is always judged against the DEFAULT
+ *        branch's pins — a PR to another branch can never mint a success that a PR to the default
+ *        branch with the same head would inherit;
+ *      * runs in one concurrency group are mutually exclusive but NOT ordered, so every verdict
+ *        carries a fence (`external_id = fence:<evidence key>:<conclusion>`, the evidence key being
+ *        the newest genuine doc-gate check run it judged). Just before publishing, the live key and
+ *        the published fences are re-read: stale evidence or a newer published fence → nothing is
+ *        published; a fence larger than any genuine run (forged) or a conflicting verdict for the
+ *        same evidence → failure;
+ *      * `doc-gate-verdict` is a protected name. When an app token is supplied
+ *        (DOC_GATE_VERDICT_TOKEN) and `appVerdict` is configured in the pins, the same verdict is
+ *        also published under that name by the app. No token → only the existing verdict; it never
+ *        becomes success because the app path is absent.
+ *   6. (1.4.0) Required CI contexts: every name in `ciRequired.checks` (WORKFLOW_PINS.json, base
+ *      branch) is also required by the ruleset. A check run with one of these names must come from
+ *      the GitHub Actions app, from a run of `ciRequired.workflow` (pinned) for the same event and
+ *      head SHA; a commit status with one of these names is refused whoever created it; and no
+ *      unpinned workflow may declare a job that could be published under one of these names.
+ *      Whether the CI jobs succeed is still decided by the ruleset, not here: this check only
+ *      decides where a result with a required name may come from.
  *
  * Zero dependencies. Node >= 18.
  *
@@ -49,9 +70,13 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, existsSync, appendFileSync } from "node:fs";
 
-export const INTEGRITY_VERSION = "1.3.0";
+export const INTEGRITY_VERSION = "1.5.0";
 export const PINS_PATH = "tools/doc-gate/WORKFLOW_PINS.json";
 const GITHUB_ACTIONS_APP = "github-actions";
+/** 1.5.0 — the verdict name reserved for the dedicated app (O-12). Always a protected name. */
+export const APP_VERDICT_CHECK = "doc-gate-verdict";
+/** 1.5.0 — the verifier workflow itself (static safety rules, verification 7). */
+export const VERDICT_WORKFLOW = ".github/workflows/doc-gate-integrity.yml";
 
 // ─────────────────── the verifier's own source (verification 5) ───────────────────
 // The judge cannot be rewritten by the case it judges. Every file that decides a verdict is listed
@@ -272,12 +297,51 @@ export function validatePins(pins) {
 		errs.push("`genuine.workflow` must itself be pinned");
 	if (!Array.isArray(pins.protectedNames) || !pins.protectedNames.length)
 		errs.push("`protectedNames` is required");
+	if (Array.isArray(pins.protectedNames) && !pins.protectedNames.includes(APP_VERDICT_CHECK))
+		errs.push(
+			`\`protectedNames\` must include \`${APP_VERDICT_CHECK}\` (1.5.0): the app verdict's name is reserved before the app exists.`,
+		);
+	if (pins.appVerdict !== undefined) {
+		const a = pins.appVerdict;
+		if (
+			!a ||
+			typeof a !== "object" ||
+			a.check !== APP_VERDICT_CHECK ||
+			typeof a.appSlug !== "string" ||
+			!/^[a-z0-9][a-z0-9-]*$/.test(a.appSlug) ||
+			a.appSlug === GITHUB_ACTIONS_APP
+		)
+			errs.push(
+				`\`appVerdict\` must be { check: "${APP_VERDICT_CHECK}", appSlug: "<the dedicated app's slug, not github-actions>" }`,
+			);
+	}
 	if (!pins.verdictCheck) errs.push("`verdictCheck` is required");
 	else if (!pins.protectedNames?.includes(pins.verdictCheck))
 		errs.push("`verdictCheck` must be one of `protectedNames`");
 	for (const c of pins.genuine?.checks || [])
 		if (!pins.protectedNames?.includes(c))
 			errs.push(`genuine check ${c} must be in protectedNames`);
+	const ci = pins.ciRequired;
+	if (
+		!ci ||
+		typeof ci !== "object" ||
+		!ci.workflow ||
+		!Array.isArray(ci.checks) ||
+		!ci.checks.length ||
+		!ci.checks.every((c) => typeof c === "string" && c.length)
+	)
+		errs.push(
+			"`ciRequired.workflow` and `ciRequired.checks` are required (1.4.0): the required CI contexts must be named, or a result under those names could come from anywhere.",
+		);
+	else {
+		if (!pins.pinned?.[ci.workflow])
+			errs.push("`ciRequired.workflow` must itself be pinned");
+		for (const c of ci.checks)
+			if (pins.protectedNames?.includes(c))
+				errs.push(
+					`ciRequired check ${c} must not also be in protectedNames (different source workflow)`,
+				);
+	}
 	if (!pins.verifier || typeof pins.verifier !== "object")
 		errs.push(
 			"`verifier` is required: the judge's own source must be pinned, or a PR could rewrite it.",
@@ -378,10 +442,10 @@ export function evaluateStatic({ pins, pinnedState, workflows }) {
 	for (const [path, content] of Object.entries(workflows)) {
 		if (pins.pinned[path]) continue;
 		for (const j of jobNames(content)) {
-			for (const n of pins.protectedNames) {
+			for (const n of [...pins.protectedNames, ...(pins.ciRequired?.checks || [])]) {
 				if (nameCouldBe(j.name, n))
 					errors.push(
-						`${path}:${j.line} job \`${j.id}\` is published as \`${j.name}\`, which can impersonate the protected check \`${n}\`. Protected names: ${pins.protectedNames.join(", ")}.`,
+						`${path}:${j.line} job \`${j.id}\` is published as \`${j.name}\`, which can impersonate the protected check \`${n}\`. Protected names: ${[...pins.protectedNames, ...(pins.ciRequired?.checks || [])].join(", ")}.`,
 					);
 			}
 		}
@@ -397,6 +461,12 @@ export function evaluateStatic({ pins, pinnedState, workflows }) {
 		if (pins.pinned[path]) continue;
 		for (const v of actionRefViolations(content, path))
 			errors.push(`${v} — التثبيتُ على SHA كاملٍ إلزاميّ (تحقّق ٤).`);
+	}
+	// 1.5.0 (verification 7): the verifier workflow at the head keeps its static safety rules.
+	if (VERDICT_WORKFLOW in workflows) {
+		const bad = trustedWorkflowViolations(workflows[VERDICT_WORKFLOW]);
+		for (const b of bad) errors.push(`${VERDICT_WORKFLOW}: ${b} — the verifier must never run PR-controlled input.`);
+		if (!bad.length) notes.push(`${VERDICT_WORKFLOW} keeps its static safety rules (no expression in run:, default-branch checkout only)`);
 	}
 	return { errors, notes };
 }
@@ -422,7 +492,7 @@ export function evaluateDynamic({
 	const protectedSet = new Set(pins.protectedNames);
 	const genuine = new Map(pins.genuine.checks.map((c) => [c, []]));
 	for (const cr of checkRuns) {
-		if (!protectedSet.has(cr.name) || cr.name === pins.verdictCheck) continue;
+		if (!protectedSet.has(cr.name) || isVerdictRun(pins, cr)) continue;
 		const slug = cr.app?.slug;
 		if (slug !== GITHUB_ACTIONS_APP) {
 			errors.push(
@@ -470,7 +540,191 @@ export function evaluateDynamic({
 				`commit status \`${s.context}\` (state ${s.state}) was set by ${s.creator?.login || "?"} — protected names are published only as check runs by the gate; a status with this name is an impersonation attempt.`,
 			);
 	}
+	// 1.4.0 — required CI contexts (verification 6).
+	const ciWf = pins.ciRequired.workflow;
+	const ciSet = new Set(pins.ciRequired.checks);
+	for (const cr of checkRuns) {
+		if (!ciSet.has(cr.name)) continue;
+		const slug = cr.app?.slug;
+		if (slug !== GITHUB_ACTIONS_APP) {
+			errors.push(
+				`check run \`${cr.name}\` (id ${cr.id}) was published by app \`${slug}\`, not by GitHub Actions — required CI contexts come only from ${ciWf}.`,
+			);
+			continue;
+		}
+		const run = suiteRuns[cr.check_suite?.id];
+		const path = run?.path ? String(run.path).replace(/@.*$/, "") : null;
+		if (
+			!run ||
+			path !== ciWf ||
+			run.event !== gateEvent ||
+			!run.head_sha ||
+			run.head_sha !== headSha
+		)
+			errors.push(
+				`check run \`${cr.name}\` (id ${cr.id}) does not come from a ${gateEvent} run of ${ciWf} on ${headSha.slice(0, 12)} (came from ${path || "an unknown workflow"}, event ${run?.event || "?"}, head ${run?.head_sha ? run.head_sha.slice(0, 12) : "?"}) — a required CI context from another source.`,
+			);
+	}
+	for (const s of statuses) {
+		if (ciSet.has(s.context))
+			errors.push(
+				`commit status \`${s.context}\` (state ${s.state}) was set by ${s.creator?.login || "?"} — this name is a required CI context, published only as a check run of ${ciWf}; a status with this name is refused whoever set it.`,
+			);
+	}
 	return { errors, notes, pending };
+}
+
+/** 1.5.0 — a published verdict, not evidence: ours (GITHUB_TOKEN) or the configured app's. */
+export function isVerdictRun(pins, cr) {
+	if (cr.name === pins.verdictCheck) return true;
+	return (
+		cr.name === APP_VERDICT_CHECK &&
+		Boolean(pins.appVerdict) &&
+		cr.app?.slug === pins.appVerdict.appSlug
+	);
+}
+
+/**
+ * 1.5.0 — the base a verdict is judged against (pure). Always the default branch: a check run is
+ * bound to a commit, and every PR with that head reads the same verdict, so the verdict must hold
+ * for the branch the ruleset protects. A PR to another branch is judged against the default branch
+ * too (it may fail there — correctly); a merge queue for another branch is refused.
+ */
+export function judgedBase({ prBase, defaultBranch, queued }) {
+	if (!defaultBranch)
+		return { error: "the repository's default branch is unknown — fail-closed." };
+	if (queued && queued.baseRef !== defaultBranch)
+		return {
+			error: `a merge queue for \`${queued.baseRef}\`, not the default branch \`${defaultBranch}\` — fail-closed.`,
+		};
+	const note =
+		prBase && prBase !== defaultBranch
+			? `the PR targets \`${prBase}\`; judged against the default branch \`${defaultBranch}\` (a verdict is bound to the commit, so it must hold where the ruleset applies).`
+			: null;
+	return { baseRef: defaultBranch, note };
+}
+
+/**
+ * 1.5.0 — the evidence key (pure): the newest genuine doc-gate check run (by id) on the head, from
+ * the pinned workflow and the expected event. Every new genuine run — a re-run included — gets a
+ * larger id, and its completion starts a verifier run of its own.
+ */
+export function genuineKey({ pins, headSha, checkRuns, suiteRuns, gateEvent = "pull_request" }) {
+	let k = 0;
+	for (const cr of checkRuns) {
+		if (!pins.genuine.checks.includes(cr.name) || cr.app?.slug !== GITHUB_ACTIONS_APP) continue;
+		const run = suiteRuns[cr.check_suite?.id];
+		const path = run?.path ? String(run.path).replace(/@.*$/, "") : null;
+		if (!run || path !== pins.genuine.workflow || run.event !== gateEvent) continue;
+		if (run.head_sha && run.head_sha !== headSha) continue;
+		if (Number.isSafeInteger(cr.id) && cr.id > k) k = cr.id;
+	}
+	return k;
+}
+
+const FENCE = /^fence:([1-9][0-9]{0,15}):(success|failure)$/;
+/** 1.5.0 — the fence of a published verdict; verdicts without one (≤ 1.4.0) count as key 0. */
+export function fenceOf(cr) {
+	const m = FENCE.exec(String(cr?.external_id ?? ""));
+	return m ? { k: Number(m[1]), v: m[2] } : { k: 0, v: null };
+}
+
+/**
+ * 1.5.0 — whether (and what) to publish, decided inside the per-SHA concurrency group with values
+ * re-read just before publishing (pure). Concurrency gives mutual exclusion, not order.
+ */
+export function fenceDecision({ key, conclusion, liveKey, published = [] }) {
+	if (conclusion !== "success" && conclusion !== "failure")
+		return { publish: false, reason: "no completed verdict" };
+	if (!key)
+		return conclusion === "failure"
+			? { publish: true, conclusion: "failure", reason: "no evidence needed for a failure" }
+			: { publish: false, reason: "a success without evidence is never published" };
+	const fences = published.map(fenceOf);
+	const forged = fences.filter((f) => f.k > Math.max(key, liveKey));
+	if (forged.length)
+		return {
+			publish: true,
+			conclusion: "failure",
+			reason: `a published verdict carries a fence (${forged[0].k}) newer than any genuine run — fail-closed`,
+		};
+	if (liveKey > key)
+		return {
+			publish: false,
+			reason: `stale evidence: genuine check run ${liveKey} is newer than ${key}; the verifier run it starts decides`,
+		};
+	const maxPub = Math.max(0, ...fences.map((f) => f.k));
+	if (maxPub > key)
+		return { publish: false, reason: `a verdict for newer evidence (${maxPub}) is already published` };
+	if (fences.some((f) => f.k === key && f.v && f.v !== conclusion))
+		return {
+			publish: true,
+			conclusion: "failure",
+			reason: "conflicting verdicts for the same evidence — fail-closed",
+		};
+	return { publish: true, conclusion, reason: "current evidence" };
+}
+
+/** 1.5.0 — the app verdict path (pure). Absent token → off; it never turns into a success. */
+export function appVerdictPlan({ token, appVerdict }) {
+	if (!token)
+		return {
+			mode: "off",
+			note: appVerdict
+				? `app verdict configured but no app token in this run — only \`doc-gate-integrity\` is published`
+				: null,
+		};
+	if (!appVerdict)
+		return {
+			mode: "error",
+			error: "an app token is present but `appVerdict` is not configured in WORKFLOW_PINS.json — the app verdict is refused",
+		};
+	return { mode: "publish", name: appVerdict.check, appSlug: appVerdict.appSlug };
+}
+
+/**
+ * 1.5.0 — static safety rules for the verifier workflow (pure): it runs with the default branch's
+ * code on untrusted PR data, so no `${{ }}` expression may reach a shell (`run:`), every checkout is
+ * of the default branch without persisted credentials, and the only commands run the verifier from
+ * the default branch. Returns the violations.
+ */
+export function trustedWorkflowViolations(text) {
+	const v = [];
+	const lines = stripYamlComments(String(text ?? "")).split("\n");
+	const allowedRun = /^node tools\/doc-gate\/integrity\.mjs$/;
+	for (let i = 0; i < lines.length; i++) {
+		const m = /^(\s*)(?:-\s+)?run:\s*(.*)$/.exec(lines[i]);
+		if (m) {
+			const indent = m[1].length;
+			let body = [m[2]];
+			if (/^[|>][-+0-9]*\s*$/.test(m[2])) {
+				body = [];
+				for (let j = i + 1; j < lines.length; j++) {
+					if (lines[j].trim() === "") continue;
+					if (lines[j].search(/\S/) <= indent) break;
+					body.push(lines[j].trim());
+				}
+			}
+			for (const b of body) {
+				if (b.includes("${{")) v.push(`line ${i + 1}: an expression inside run: (${b.slice(0, 80)})`);
+				else if (b && !allowedRun.test(b.trim()))
+					v.push(`line ${i + 1}: run: executes something other than the default-branch verifier (${b.slice(0, 80)})`);
+			}
+		}
+		const r = /^\s*ref:\s*(.*)$/.exec(lines[i]);
+		if (r && r[1].trim() !== "${{ github.event.repository.default_branch }}")
+			v.push(`line ${i + 1}: checkout ref is not the default branch (${r[1].trim()})`);
+		if (/^\s*(?:-\s+)?uses:\s*actions\/checkout@/.test(lines[i])) {
+			const block = lines.slice(i + 1, i + 12).join("\n");
+			if (!/persist-credentials:\s*false/.test(block))
+				v.push(`line ${i + 1}: checkout without persist-credentials: false`);
+			if (!/ref:\s*\$\{\{ github\.event\.repository\.default_branch \}\}/.test(block))
+				v.push(`line ${i + 1}: checkout without an explicit default-branch ref`);
+		}
+		if (/\b(?:head_sha|head_branch|head_commit|pull_requests|display_title)\b/.test(lines[i]) && !/^\s*group:/.test(lines[i]))
+			v.push(`line ${i + 1}: reads PR-controlled event data (${lines[i].trim().slice(0, 80)})`);
+	}
+	return v;
 }
 
 /**
@@ -654,10 +908,20 @@ export async function main(argv = process.argv.slice(2)) {
 		);
 		return 2;
 	}
-	if (!baseRef) {
+	// 1.5.0: judge against the default branch only. `--base` on the command line (local runs) is
+	// taken as the operator's default branch; in Actions the event names the default branch.
+	let defaultBranch =
+		args["default-branch"] || event.repository?.default_branch || (args.base && !wr ? args.base : null);
+	if (!defaultBranch) {
 		const { body: r } = await api(token, `/repos/${repo}`);
-		baseRef = r.default_branch;
+		defaultBranch = r.default_branch;
 	}
+	const jb = judgedBase({ prBase: baseRef, defaultBranch, queued });
+	if (jb.error) {
+		console.error(`integrity: ${jb.error}`);
+		return 2;
+	}
+	baseRef = jb.baseRef;
 
 	// Objects: base branch + PR head (as data only — nothing from the PR is executed).
 	git(repoDir, [
@@ -696,51 +960,102 @@ export async function main(argv = process.argv.slice(2)) {
 			} catch {}
 		if (args.dryRun)
 			return conclusion === "success" || conclusion === null ? 0 : 1;
-		const existing = await paged(
-			token,
-			`/repos/${repo}/commits/${headSha}/check-runs?check_name=${encodeURIComponent(pinsName)}&filter=all&per_page=100`,
-			"check_runs",
-		);
-		const plan = publishPlan({ conclusion, existing });
-		if (!plan.create) {
-			console.log(
-				"pending: nothing published; the genuine doc-gate run's completion triggers the verdict.",
+		// 1.5.0 fencing: re-read the live evidence just before publishing (inside the concurrency group).
+		const liveKey = fence.ready ? await liveGenuineKey() : 0;
+		const key = fence.key;
+		const one = async ({ name, slug, writeToken }) => {
+			const existing = await paged(
+				token,
+				`/repos/${repo}/commits/${headSha}/check-runs?check_name=${encodeURIComponent(name)}&filter=all&per_page=100`,
+				"check_runs",
 			);
-			return 0;
-		}
-		const body = {
-			name: pinsName,
-			head_sha: headSha,
-			status: "completed",
-			conclusion,
-			output: { title, summary: summary.slice(0, 60000) },
-		};
-		if (process.env.GITHUB_SERVER_URL && process.env.GITHUB_RUN_ID)
-			body.details_url = `${process.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
-		await api(token, `/repos/${repo}/check-runs`, {
-			method: "POST",
-			body: JSON.stringify(body),
-			headers: { "Content-Type": "application/json" },
-		});
-		for (const id of plan.complete) {
-			const { name: _n, head_sha: _h, ...patch } = body;
-			try {
-				await api(token, `/repos/${repo}/check-runs/${id}`, {
-					method: "PATCH",
-					body: JSON.stringify(patch),
-					headers: { "Content-Type": "application/json" },
-				});
-				console.log(`completed stale check run ${id} with the same verdict`);
-			} catch (e) {
-				console.error(`could not complete stale check run ${id}: ${e.message}`);
+			const plan = publishPlan({ conclusion, existing, appSlug: slug });
+			if (!plan.create) {
+				console.log(
+					`${name}: pending — nothing published; the genuine doc-gate run's completion triggers the verdict.`,
+				);
+				return;
 			}
+			const published = existing.filter(
+				(cr) => cr.app?.slug === slug && cr.status === "completed",
+			);
+			const d = fenceDecision({ key, conclusion, liveKey, published });
+			if (!d.publish) {
+				console.log(`${name}: nothing published — ${d.reason}`);
+				return;
+			}
+			const body = {
+				name,
+				head_sha: headSha,
+				status: "completed",
+				conclusion: d.conclusion,
+				output: {
+					title: d.conclusion === conclusion ? title : `Gate integrity FAILED (fence)`,
+					summary: `${d.conclusion === conclusion ? "" : `**Fence:** ${d.reason}\n\n`}${summary}`.slice(0, 60000),
+				},
+			};
+			if (key) body.external_id = `fence:${key}:${d.conclusion}`;
+			if (process.env.GITHUB_SERVER_URL && process.env.GITHUB_RUN_ID)
+				body.details_url = `${process.env.GITHUB_SERVER_URL}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+			await api(writeToken, `/repos/${repo}/check-runs`, {
+				method: "POST",
+				body: JSON.stringify(body),
+				headers: { "Content-Type": "application/json" },
+			});
+			console.log(`${name}: published ${d.conclusion} (${d.reason}; evidence ${key}, live ${liveKey})`);
+			for (const id of plan.complete) {
+				const { name: _n, head_sha: _h, external_id: _e, ...patch } = body;
+				try {
+					await api(writeToken, `/repos/${repo}/check-runs/${id}`, {
+						method: "PATCH",
+						body: JSON.stringify(patch),
+						headers: { "Content-Type": "application/json" },
+					});
+					console.log(`completed stale check run ${id} with the same verdict`);
+				} catch (e) {
+					console.error(`could not complete stale check run ${id}: ${e.message}`);
+				}
+			}
+		};
+		await one({ name: pinsName, slug: GITHUB_ACTIONS_APP, writeToken: token });
+		// 1.5.0 dual publish: the app verdict, only with an app token and a configured app.
+		const ap = appVerdictPlan({ token: appToken, appVerdict: pins?.appVerdict });
+		if (ap.note) console.log(ap.note);
+		if (ap.mode === "error") {
+			console.error(`integrity: ${ap.error}`);
+			return 1;
 		}
+		if (ap.mode === "publish")
+			try {
+				await one({ name: ap.name, slug: ap.appSlug, writeToken: appToken });
+			} catch (e) {
+				console.error(`integrity: the app verdict could not be published — ${e.message}`);
+				return 1;
+			}
 		return 0;
 	};
+	const appToken = process.env.DOC_GATE_VERDICT_TOKEN || "";
+	const fence = { ready: false, key: 0 };
+	let pins = null;
+	const liveGenuineKey = async () => {
+		const runs = await paged(
+			token,
+			`/repos/${repo}/commits/${headSha}/check-runs?filter=all&per_page=100`,
+			"check_runs",
+		);
+		for (const cr of runs) {
+			const id = cr.check_suite?.id;
+			if (!pins.genuine.checks.includes(cr.name) || cr.app?.slug !== GITHUB_ACTIONS_APP) continue;
+			if (id == null || id in suiteRuns) continue;
+			const { body } = await api(token, `/repos/${repo}/actions/runs?check_suite_id=${id}&per_page=5`);
+			suiteRuns[id] = body.workflow_runs?.[0] || null;
+		}
+		return genuineKey({ pins, headSha, checkRuns: runs, suiteRuns, gateEvent: gate.event });
+	};
+	const suiteRuns = {};
 
 	let pinsName = "doc-gate-integrity";
 	const pinsText = gitShow(repoDir, base, PINS_PATH);
-	let pins;
 	try {
 		pins = JSON.parse(pinsText);
 	} catch {
@@ -823,9 +1138,12 @@ export async function main(argv = process.argv.slice(2)) {
 		`/repos/${repo}/commits/${headSha}/check-runs?filter=all&per_page=100`,
 		"check_runs",
 	);
-	const suiteRuns = {};
 	for (const cr of checkRuns) {
-		if (!pins.protectedNames.includes(cr.name) || cr.name === pins.verdictCheck)
+		const ciName = pins.ciRequired?.checks?.includes(cr.name);
+		if (
+			!ciName &&
+			(!pins.protectedNames.includes(cr.name) || isVerdictRun(pins, cr))
+		)
 			continue;
 		const id = cr.check_suite?.id;
 		if (id == null || id in suiteRuns || cr.app?.slug !== GITHUB_ACTIONS_APP)
@@ -849,6 +1167,9 @@ export async function main(argv = process.argv.slice(2)) {
 		gateEvent: gate.event,
 	});
 	const v = verdict(stat, dyn);
+	fence.key = genuineKey({ pins, headSha, checkRuns, suiteRuns, gateEvent: gate.event });
+	fence.ready = true;
+	if (jb.note) v.notes.unshift(jb.note);
 	const lines = [
 		...(v.errors.length
 			? [

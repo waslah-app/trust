@@ -23,7 +23,8 @@
 			"cb4b1d35faaf591324c7aa0bc7e9572516dcfe51018b6ac1c8c6c428eef97aab",
 			"402b6bdb0d6eeeb5bad2763ff6fec3feda9a6a67a28903a8cdf53464df33bbe3",
 			"204d2b7157f5b1ac8005e90e1249dba7257de081c8608cb9d48218e3044326e7",
-			"645eccb0284b5c7d70f8ca1fa829a35081d1b0ae8aaa157ed5613a5eb21a2cd6"
+			"645eccb0284b5c7d70f8ca1fa829a35081d1b0ae8aaa157ed5613a5eb21a2cd6",
+			"c46bc8f050f83ea755b03599e395ebc8c6bc8d0fb6cf5f05894d8e45007a790c"
 		],
 		".github/workflows/ci.yml": [
 			"7c0c5dd7e0d2d87d37da9030dfc0bd23ebb4502485907add8bc41e8f98d59892",
@@ -61,14 +62,28 @@
 	"protectedNames": [
 		"doc-gate",
 		"doc-gate-selftest",
-		"doc-gate-integrity"
+		"doc-gate-integrity",
+		"doc-gate-verdict"
 	],
 	"verdictCheck": "doc-gate-integrity",
+	"ciRequired": {
+		"workflow": ".github/workflows/ci.yml",
+		"checks": [
+			"Verify without a database",
+			"Verify against PostgreSQL",
+			"Verify against real Core (bearer)",
+			"Real browser (Issue 36)",
+			"Verify against PostgreSQL (Node 26, image runtime)",
+			"Compose smoke (deploy/compose.yaml)"
+		]
+	},
 	"verifier": {
 		"tools/doc-gate/INTEGRITY.sha256": [
 			"06d82e6dcf8c3194d6f09c4dfad68975c1d055010d292e4858c151c24b9fa9ae",
 			"a12f1eb6c0a0417d667c503e1db5e0c9263b73f0dfd814fdcb5b37201a822734",
-			"d8efaeebc0b2b694ee6ef59c3bc9b98ba36da568a2d9cf32a1d8d20407953b5a"
+			"d8efaeebc0b2b694ee6ef59c3bc9b98ba36da568a2d9cf32a1d8d20407953b5a",
+			"20c0136562c3d79ebbb6d31b8271ed7472898fbb0483d85d89e1bb7f040137cf",
+			"279a1b98b4260d5d8f8c516ae3a3e214020a882cfdba0708d6ab2dc45bf0a514"
 		],
 		"tools/doc-gate/doc-gate.mjs": [
 			"64ded7582f437a74ee8848ba4990bf4d1ca4799656dea55779cb5a14b308f59b"
@@ -76,12 +91,16 @@
 		"tools/doc-gate/integrity.mjs": [
 			"9e7e485a138bc1e8547d755a0491345134be485e51f6a244cd84d6d378cdd7ca",
 			"b6c89f35a132415add5fd0c6a52fee40761ac2795c6c0303d1cef97f4e3f849c",
-			"f788cbdd2796a2612252353db4a134391de25e8dd3ed4fd553d9ac270239ca21"
+			"f788cbdd2796a2612252353db4a134391de25e8dd3ed4fd553d9ac270239ca21",
+			"7ce35e060d9ab8441b30996ebe9916582678e8d24112733947dd909b8d10f418",
+			"92cad2940c49b0f41585be5ec5277133f5c3bc59381411bf1776b307dd2c5d97"
 		],
 		"tools/doc-gate/integrity.test.mjs": [
 			"f661b7db71e95ef76b0995d266d50265b4e6164a596b2a4f856867da5e197709",
 			"f775f02ebb603475f95e00d6b5cc8b9879519e55900ba17e49ca13594400ab5e",
-			"ffc5a43fcd4e6e05ea266063e7ac7bbab7d96b7555e14f7985ae5997e2c8338e"
+			"ffc5a43fcd4e6e05ea266063e7ac7bbab7d96b7555e14f7985ae5997e2c8338e",
+			"5bd79a519c74c6aec258eb052eb41cd6472bee92a0687a32fd1ab2b6093c10b9",
+			"361112887b42e4e5698914af7de21cb6b35a383dcdd864585277943c01a0490e"
 		],
 		"tools/doc-gate/policy.json": [
 			"6032a83c25f7228bb1dbea6fd8dbb79063ef5b191a86c2464810406655a8fe8d"
