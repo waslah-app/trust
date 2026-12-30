@@ -29,6 +29,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
 const GATE = ".github/workflows/doc-gate.yml";
 const VERIFIER = ".github/workflows/doc-gate-integrity.yml";
+const CI = ".github/workflows/ci.yml";
 const GOOD =
 	"name: doc-gate\non: pull_request\njobs:\n  doc-gate:\n    runs-on: x\n";
 const PINS = {
@@ -36,6 +37,7 @@ const PINS = {
 	genuine: { workflow: GATE, checks: ["doc-gate", "doc-gate-selftest"] },
 	protectedNames: ["doc-gate", "doc-gate-selftest", "doc-gate-integrity"],
 	verdictCheck: "doc-gate-integrity",
+	ciRequired: { workflow: CI, checks: ["CI one", "CI two"] },
 };
 const untouched = {
 	[GATE]: { touched: false, base: GOOD, mergeBase: GOOD, head: GOOD },
@@ -344,7 +346,105 @@ test("genuine run still in progress → pending (no success)", () => {
 	assert.equal(verdict({ errors: [], notes: [] }, d).conclusion, null);
 });
 
+// ── 1.4.0: required CI contexts (verification 6) ──
+const H40 = "h".repeat(40);
+const ciSuite = { ...genuineSuite, 5: { path: CI, event: "pull_request", head_sha: H40 } };
+const ciDyn = (extra = {}) =>
+	evaluateDynamic({
+		pins: PINS,
+		headSha: H40,
+		checkRuns: [ok(1, "doc-gate"), ok(2, "doc-gate-selftest"), ok(10, "CI one", 5), ok(11, "CI two", 5)],
+		suiteRuns: ciSuite,
+		statuses: [],
+		...extra,
+	});
+test("required CI contexts: check runs from the pinned CI workflow on the same head → pass", () => {
+	assert.deepEqual(ciDyn().errors, []);
+});
+test("required CI contexts: a commit status with a required CI name → fail, whoever set it", () => {
+	for (const login of ["github-actions[bot]", "someone", undefined]) {
+		const d = ciDyn({ statuses: [{ context: "CI one", state: "success", creator: login ? { login } : undefined }] });
+		assert.match(d.errors.join("\n"), /required CI context/, String(login));
+	}
+});
+test("required CI contexts: a status for an unrelated context is not judged", () => {
+	assert.deepEqual(ciDyn({ statuses: [{ context: "something else", state: "success", creator: { login: "x" } }] }).errors, []);
+});
+test("required CI contexts: a check run from another workflow → fail", () => {
+	const d = ciDyn({
+		checkRuns: [ok(1, "doc-gate"), ok(2, "doc-gate-selftest"), ok(10, "CI one", 6)],
+		suiteRuns: { ...ciSuite, 6: { path: ".github/workflows/other.yml", event: "pull_request", head_sha: H40 } },
+	});
+	assert.match(d.errors.join("\n"), /another source/);
+});
+test("required CI contexts: a check run from the CI workflow for another event → fail", () => {
+	for (const event of ["push", "workflow_dispatch", "pull_request_target", "merge_group"]) {
+		const d = ciDyn({
+			checkRuns: [ok(1, "doc-gate"), ok(2, "doc-gate-selftest"), ok(10, "CI one", 6)],
+			suiteRuns: { ...ciSuite, 6: { path: CI, event, head_sha: H40 } },
+		});
+		assert.match(d.errors.join("\n"), /another source/, event);
+	}
+});
+test("required CI contexts: a check run whose run is for another head, or has no head → fail", () => {
+	for (const head_sha of ["0".repeat(40), undefined]) {
+		const d = ciDyn({
+			checkRuns: [ok(1, "doc-gate"), ok(2, "doc-gate-selftest"), ok(10, "CI one", 6)],
+			suiteRuns: { ...ciSuite, 6: { path: CI, event: "pull_request", head_sha } },
+		});
+		assert.match(d.errors.join("\n"), /another source/, String(head_sha));
+	}
+});
+test("required CI contexts: an unknown suite or another app → fail", () => {
+	assert.match(ciDyn({ checkRuns: [ok(1, "doc-gate"), ok(2, "doc-gate-selftest"), ok(10, "CI one", 99)] }).errors.join("\n"), /another source/);
+	const other = { ...ok(10, "CI one", 5), app: { slug: "some-app" } };
+	assert.match(ciDyn({ checkRuns: [ok(1, "doc-gate"), ok(2, "doc-gate-selftest"), other] }).errors.join("\n"), /not by GitHub Actions/);
+});
+test("required CI contexts: the pinned workflow path with a ref suffix is the same workflow", () => {
+	const d = ciDyn({ suiteRuns: { ...genuineSuite, 5: { path: `${CI}@refs/pull/7/merge`, event: "pull_request", head_sha: H40 } } });
+	assert.deepEqual(d.errors, []);
+});
+test("required CI contexts: on a merge-queue head the CI runs must come from merge_group", () => {
+	const mq = { 1: { path: GATE, event: "merge_group", head_sha: H40 }, 5: { path: CI, event: "merge_group", head_sha: H40 } };
+	assert.deepEqual(ciDyn({ suiteRuns: mq, gateEvent: "merge_group" }).errors, []);
+	const mixed = { ...mq, 5: { path: CI, event: "pull_request", head_sha: H40 } };
+	assert.match(ciDyn({ suiteRuns: mixed, gateEvent: "merge_group" }).errors.join("\n"), /another source/);
+});
+test("required CI contexts: a pending or failed CI job is left to the ruleset (no verdict change here)", () => {
+	const pend = { ...ok(10, "CI one", 5), status: "in_progress", conclusion: null };
+	const fail = { ...ok(11, "CI two", 5), conclusion: "failure" };
+	const d = ciDyn({ checkRuns: [ok(1, "doc-gate"), ok(2, "doc-gate-selftest"), pend, fail] });
+	assert.deepEqual(d.errors, []);
+	assert.equal(d.pending, false);
+});
+test("required CI contexts: an unpinned workflow declaring a job with a required CI name → fail", () => {
+	const r = evaluateStatic({
+		pins: PINS,
+		pinnedState: untouched,
+		workflows: { [GATE]: GOOD, [VERIFIER]: "v", ".github/workflows/x.yml": "on: pull_request\njobs:\n  a:\n    name: CI one\n    runs-on: x\n" },
+	});
+	assert.match(r.errors.join("\n"), /impersonate the protected check `CI one`/);
+});
+test("validatePins: ciRequired is required, its workflow pinned, and disjoint from protectedNames", () => {
+	const base = { ...PINS, pinned: { ...PINS.pinned, [CI]: [sha256("c")] } };
+	const { ciRequired, ...noCi } = base;
+	assert.ok(validatePins(noCi).some((e) => /ciRequired/.test(e)));
+	assert.ok(validatePins({ ...base, ciRequired: { workflow: CI, checks: [] } }).some((e) => /ciRequired/.test(e)));
+	assert.ok(validatePins({ ...PINS }).some((e) => /ciRequired.workflow` must itself be pinned/.test(e)));
+	assert.ok(validatePins({ ...base, ciRequired: { workflow: CI, checks: ["doc-gate"] } }).some((e) => /must not also be in protectedNames/.test(e)));
+	assert.ok(!validatePins(base).some((e) => /ciRequired/.test(e)));
+});
+test("PROBE: main() looks up the run of every required CI check run and refuses a status with that name", async () => {
+	const src = readFileSync(join(HERE, "integrity.mjs"), "utf8");
+	assert.match(src, /const ciName = pins\.ciRequired\?\.checks\?\.includes\(cr\.name\)/);
+});
+
 // ── this repository ──
+test(`${PINS_PATH}: every required CI context is a job name in the pinned CI workflow`, () => {
+	const pins = JSON.parse(readFileSync(join(ROOT, PINS_PATH), "utf8"));
+	const names = jobNames(readFileSync(join(ROOT, pins.ciRequired.workflow), "utf8")).map((j) => j.name);
+	for (const c of pins.ciRequired.checks) assert.ok(names.includes(c), `${c} is a job of ${pins.ciRequired.workflow}`);
+});
 test(`${PINS_PATH}: valid, and the workflows in this tree are pinned`, () => {
 	const pins = JSON.parse(readFileSync(join(ROOT, PINS_PATH), "utf8"));
 	assert.deepEqual(validatePins(pins), []);
