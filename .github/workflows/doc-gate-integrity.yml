@@ -8,7 +8,7 @@
 #   * checks out the default branch only and reads the PR head as data (git show) — PR code is never run;
 #   * publishes the check run `doc-gate-integrity` on the PR head SHA; the default-branch ruleset
 #     requires it with the source app pinned to GitHub Actions (integration_id 15368);
-#   * this file and doc-gate.yml are pinned by SHA-256 in tools/doc-gate/WORKFLOW_PINS.json (base branch).
+#   * this file and doc-gate.yml are pinned by SHA-256 in tools/doc-gate/WORKFLOW_PINS.json (default branch).
 #   * it is the ONLY workflow allowed to hold `checks: write`; the verifier rejects any other workflow
 #     that requests checks/statuses write or names a job like a protected check.
 name: doc-gate-integrity
@@ -41,9 +41,10 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
-          # Trust is public again (2026-12-08): anonymous HTTPS fetch of the base branch and of
-          # the PR head is sufficient, so the read-only job token is not written into .git/config
-          # for a job that executes PR-controlled test code. Returning the repository to private
+          # Trust is public again (2026-12-08): anonymous HTTPS fetch of the default branch and of
+          # the PR head is sufficient, so the job token is not written into .git/config. This job
+          # holds `checks: write` and never runs PR code (the PR head is read as data with git show);
+          # the verifier refuses this file if that changes. Returning the repository to private
           # requires `persist-credentials: true` again, or `git fetch` fails with "could not read
           # Username" (tools/doc-gate/README.md).
           persist-credentials: false
