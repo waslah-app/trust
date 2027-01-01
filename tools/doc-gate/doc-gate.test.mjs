@@ -11,7 +11,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, existsSync
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseDeclaration, meaningfulWords, globToRegExp, ENGINE_VERSION } from "./doc-gate.mjs";
+import { parseDeclaration, meaningfulWords, globToRegExp, evaluate, ENGINE_VERSION, fetchAllPages, labelActor, MAX_EVENT_PAGES } from "./doc-gate.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ENGINE = join(HERE, "doc-gate.mjs");
@@ -65,7 +65,7 @@ const BASE_FILES = {
   "db/0001.sql": "create table t(id int);\n",
 };
 
-function scenario({ base = BASE_FILES, change = {}, remove = [], policy = FIXTURE_POLICY, prBody = "", labels = "", actor = "", pr = "7", extraArgs = [] }) {
+function scenario({ base = BASE_FILES, change = {}, remove = [], policy = FIXTURE_POLICY, prBody = "", labels = "", actor = "", labelAt = "2026-12-06T10:00:00Z", headAt = "2026-12-06T09:00:00Z", pr = "7", extraArgs = [] }) {
   const dir = mkdtempSync(join(tmpdir(), "doc-gate-"));
   const g = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" });
   g("init", "-q", "-b", "main");
@@ -92,6 +92,8 @@ function scenario({ base = BASE_FILES, change = {}, remove = [], policy = FIXTUR
   const args = [ENGINE, "--repo-dir", dir, "--base", baseSha, "--head", "HEAD", "--body-file", bodyFile, "--pr", pr, ...extraArgs];
   if (labels) args.push("--labels", labels);
   if (actor) args.push("--override-actor", actor);
+  if (actor && labelAt) args.push("--override-at", labelAt);
+  if (actor && headAt) args.push("--head-arrived-at", headAt);
   const r = spawnSync(process.execPath, args, { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME } });
   rmSync(dir, { recursive: true, force: true });
   return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
@@ -162,6 +164,93 @@ test("PASS: owner override with a ledger entry naming the PR", () => {
     labels: "doc-gate-override", actor: "owner",
     prBody: body({ types: ["data-migration"] }),
   }));
+});
+
+// CodeQL js/regex-injection (#2): `--pr` builds `new RegExp(`#${pr}\\b`)`. A non-integer value
+// such as `\d+` would let a ledger entry naming any other PR satisfy the override rule.
+test("FAIL-CLOSED: --pr that is not a positive integer is refused, not turned into a regex", () => {
+  const r = scenario({
+    change: {
+      "db/0002.sql": "x",
+      "docs/governance/DOC_GATE_OVERRIDES.md": (s) => `${s}- PR #8 — approved by owner on 2026-12-06: emergency rollback of migration 0002, documentation restored in the same rollback window, expires 2026-12-07.\n`,
+    },
+    labels: "doc-gate-override", actor: "owner",
+    prBody: body({ types: ["data-migration"] }),
+    pr: "\\d+",
+  });
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /--pr/);
+});
+
+test("evaluate: a non-integer prNumber never matches a ledger entry", () => {
+  const policy = { ...FIXTURE_POLICY };
+  const entry = "- PR #8 — approved by owner on 2026-12-06: emergency rollback of migration 0002, documentation restored in the same window, expires 2026-12-07.";
+  const ctx = {
+    files: [{ path: "db/0002.sql", status: "M" }, { path: "docs/governance/DOC_GATE_OVERRIDES.md", status: "M" }],
+    lines: 2, labels: ["doc-gate-override"], overrideActor: "owner", prNumber: "\\d+",
+    docChanges: new Map([["docs/governance/DOC_GATE_OVERRIDES.md", { addedLines: [entry] }]]),
+    declaration: null,
+  };
+  const r = evaluate(policy, ctx);
+  assert.equal(r.overridden, undefined, JSON.stringify(r));
+  assert.ok(r.errors.some((e) => e.includes("#")), JSON.stringify(r.errors));
+});
+
+// ── 1.1.0: the override is bound to the head and every event page is read ──
+const OVERRIDE_CHANGE = {
+  "db/0002.sql": "x",
+  "docs/governance/DOC_GATE_OVERRIDES.md": (s) => `${s}- PR #7 — approved by owner on 2026-12-06: emergency rollback of migration 0002, documentation restored in the same rollback window, expires 2026-12-07.\n`,
+};
+
+test("FAIL (1.1.0): an approved override labelled before the current head arrived belongs to an earlier head", () => {
+  fails(scenario({
+    change: OVERRIDE_CHANGE, labels: "doc-gate-override", actor: "owner",
+    labelAt: "2026-12-06T09:00:00Z", headAt: "2026-12-06T10:00:00Z",
+    prBody: body({ types: ["data-migration"] }),
+  }), /رأس سابق/);
+});
+
+test("FAIL (1.1.0): an override with no known label time or head arrival fails closed", () => {
+  fails(scenario({
+    change: OVERRIDE_CHANGE, labels: "doc-gate-override", actor: "owner", labelAt: "", headAt: "",
+    prBody: body({ types: ["data-migration"] }),
+  }), /رأس سابق/);
+});
+
+function fakeGitHub(pages) {
+  const calls = [];
+  const impl = async (url) => {
+    calls.push(url);
+    const i = Number(new URL(url).searchParams.get("page") ?? "1") - 1;
+    const link = i + 1 < pages.length ? `<https://api.github.test/x?per_page=100&page=${i + 2}>; rel="next"` : null;
+    return { ok: true, status: 200, json: async () => pages[i], headers: { get: (h) => (h.toLowerCase() === "link" ? link : null) } };
+  };
+  return { impl, calls };
+}
+const filler = (n) => Array.from({ length: n }, (_, k) => ({ event: "commented", created_at: `2026-12-06T00:00:${String(k % 60).padStart(2, "0")}Z` }));
+
+test("1.1.0: the label actor is the LAST labelled event across every page, not the first 100 events", async () => {
+  const pages = [
+    [{ event: "labeled", label: { name: "doc-gate-override" }, actor: { login: "owner" }, created_at: "2026-12-06T01:00:00Z" }, ...filler(99)],
+    [...filler(50), { event: "unlabeled", label: { name: "doc-gate-override" }, actor: { login: "owner" } },
+      { event: "labeled", label: { name: "doc-gate-override" }, actor: { login: "intruder" }, created_at: "2026-12-06T02:00:00Z" }],
+  ];
+  const { impl, calls } = fakeGitHub(pages);
+  const r = await labelActor("o/r", 7, "doc-gate-override", "t", impl);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(r, { actor: "intruder", at: "2026-12-06T02:00:00Z" });
+});
+
+test("1.1.0: more pages than MAX_EVENT_PAGES is an explicit refusal, not a partial read", async () => {
+  const pages = Array.from({ length: MAX_EVENT_PAGES + 1 }, () => filler(100));
+  const { impl } = fakeGitHub(pages);
+  const r = await fetchAllPages("https://api.github.test/x?per_page=100&page=1", "t", impl);
+  assert.ok(r.error && !r.items, JSON.stringify(r).slice(0, 200));
+});
+
+test("1.1.0: a failed page is an error, never an empty list", async () => {
+  const impl = async () => ({ ok: false, status: 502, json: async () => ({}), headers: { get: () => null } });
+  assert.deepEqual(await labelActor("o/r", 7, "doc-gate-override", "t", impl), { error: "HTTP 502" });
 });
 
 // ── rejected ─────────────────────────────────────────────────────────

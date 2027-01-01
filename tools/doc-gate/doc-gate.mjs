@@ -22,7 +22,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 
-export const ENGINE_VERSION = "1.0.0";
+export const ENGINE_VERSION = "1.1.0";
 
 // ───────────────────────────── helpers ─────────────────────────────
 
@@ -231,11 +231,18 @@ export function evaluate(policy, ctx) {
     const approvers = ov.approvers ?? [];
     const ledgerChanged = ctx.files.some((f) => f.path === ov.ledger);
     const entry = (ctx.docChanges.get(ov.ledger)?.addedLines ?? []).join("\n");
-    const mentionsPr = ctx.prNumber && new RegExp(`#${ctx.prNumber}\\b`).test(entry);
-    if (!ctx.overrideActor || !approvers.includes(ctx.overrideActor)) {
+    // CodeQL js/regex-injection (#2): only a positive integer may reach the pattern.
+    const prDigits = /^[1-9][0-9]*$/.test(String(ctx.prNumber ?? "")) ? String(ctx.prNumber) : null;
+    const mentionsPr = prDigits !== null && new RegExp(`#${prDigits}(?![0-9])`).test(entry);
+    if (ctx.overrideError) {
+      errors.push(`تعذّر التحقق من واضع الوسم \`${ov.label}\`: ${ctx.overrideError} — رفضٌ مغلق.`);
+    } else if (!ctx.overrideActor || !approvers.includes(ctx.overrideActor)) {
       errors.push(`الوسم \`${ov.label}\` لا يُقبل إلا إذا وضعه أحد المعتمدين (${approvers.join(", ")}). واضعه: ${ctx.overrideActor ?? "غير معروف"}.`);
     } else if (!ledgerChanged || !mentionsPr || meaningfulWords(entry).length < 15) {
       errors.push(`الاستثناء يتطلب قيداً في \`${ov.ledger}\` في الطلب نفسه يذكر #${ctx.prNumber ?? "<PR>"} والسبب والمعتمِد ونطاق الاستثناء وتاريخ انتهائه (15 كلمة على الأقل).`);
+    } else if (!ctx.overrideAt || !ctx.headArrivedAt || !(Date.parse(ctx.overrideAt) > Date.parse(ctx.headArrivedAt))) {
+      // 1.1.0: الاستثناءُ مربوطٌ بالرأس — وسمٌ وُضِعَ قبلَ وصولِ الرأسِ الحاليِّ يعودُ لرأسٍ سابقٍ فلا يُقبل.
+      errors.push(`الوسم \`${ov.label}\` وُضع (${ctx.overrideAt ?? "وقت غير معروف"}) قبل وصول الرأس الحالي (${ctx.headArrivedAt ?? "وقت غير معروف"}) — الاستثناء يعود لرأس سابق. يُزال الوسم ويُعاد وضعه على هذا الرأس.`);
     } else {
       notes.push(`استثناء مالك معتمد من ${ctx.overrideActor} ومسجّل في ${ov.ledger}.`);
       return { ok: true, errors, notes, detected: [...detected.keys()], effective: [], overridden: true };
@@ -346,15 +353,59 @@ function parseArgs(argv) {
   return a;
 }
 
-async function labelActor(repo, pr, label, token) {
-  if (!repo || !pr || !token) return null;
-  const res = await fetch(`https://api.github.com/repos/${repo}/issues/${pr}/events?per_page=100`, {
+/** 1.1.0: أقصى صفحاتٍ تُقرأ (100 حدثٍ لكلٍّ). تجاوزُها رفضٌ صريحٌ لا قراءةٌ جزئيّة. */
+export const MAX_EVENT_PAGES = 50;
+
+function nextLink(header) {
+  if (!header) return null;
+  for (const part of header.split(",")) {
+    const m = part.match(/<([^>]+)>\s*;\s*rel="next"/);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+/**
+ * Every page of a GitHub list endpoint, following `Link: rel="next"`.
+ * Returns { items } or { error } — never a silent partial list (1.0.0 read only the first 100 events,
+ * so on a busy PR the latest `labeled` event, and its actor, could be missed).
+ */
+export async function fetchAllPages(url, token, fetchImpl = fetch, maxPages = MAX_EVENT_PAGES) {
+  const items = [];
+  let next = url;
+  for (let page = 0; next; page++) {
+    if (page >= maxPages) return { error: `أكثر من ${maxPages} صفحة — لا قراءة جزئية` };
+    const res = await fetchImpl(next, { headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" } });
+    if (!res.ok) return { error: `HTTP ${res.status}` };
+    const body = await res.json();
+    if (!Array.isArray(body)) return { error: "استجابة ليست قائمة" };
+    items.push(...body);
+    next = nextLink(res.headers?.get?.("link"));
+  }
+  return { items };
+}
+
+/** The actor and time of the LAST `labeled` event for `label`, across all pages. */
+export async function labelActor(repo, pr, label, token, fetchImpl = fetch) {
+  if (!repo || !pr || !token) return { error: "لا مستودع أو رقم طلب أو رمز" };
+  const r = await fetchAllPages(`https://api.github.com/repos/${repo}/issues/${pr}/events?per_page=100`, token, fetchImpl);
+  if (r.error) return { error: r.error };
+  const last = r.items.filter((e) => e.event === "labeled" && e.label?.name === label).pop();
+  if (!last) return { error: "لا حدث وسم" };
+  return { actor: last.actor?.login ?? null, at: last.created_at ?? null };
+}
+
+/** When the head SHA reached GitHub: the earliest check suite created for it (as approval-freshness reads it). */
+export async function headArrival(repo, head, token, fetchImpl = fetch) {
+  if (!repo || !head || !token) return { error: "لا مستودع أو رأس أو رمز" };
+  const res = await fetchImpl(`https://api.github.com/repos/${repo}/commits/${head}/check-suites?per_page=100`, {
     headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" },
   });
-  if (!res.ok) return null;
-  const events = await res.json();
-  const last = events.filter((e) => e.event === "labeled" && e.label?.name === label).pop();
-  return last?.actor?.login ?? null;
+  if (!res.ok) return { error: `HTTP ${res.status}` };
+  const body = await res.json();
+  const times = (body.check_suites ?? []).map((c) => c.created_at).filter(Boolean).sort();
+  if (times.length === 0) return { error: "لا check suite للرأس" };
+  return { at: times[0] };
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -377,6 +428,10 @@ export async function main(argv = process.argv.slice(2)) {
   const body = args["body-file"] ? readFileSync(args["body-file"], "utf8") : pr?.body ?? "";
   const labels = args.labels ? args.labels.split(",").filter(Boolean) : (pr?.labels ?? []).map((l) => l.name);
   const prNumber = args.pr ?? pr?.number;
+  if (prNumber !== undefined && prNumber !== null && !/^[1-9][0-9]*$/.test(String(prNumber))) {
+    console.error(`doc-gate: --pr must be a positive integer, got ${JSON.stringify(String(prNumber))}. Fail-closed.`);
+    return 2;
+  }
 
   let diff;
   try { diff = readDiff(repoDir, base, head); } catch (e) { console.error(`doc-gate: cannot read diff ${base}..${head}: ${e.message}. Fail-closed (use fetch-depth: 0).`); return 2; }
@@ -385,11 +440,19 @@ export async function main(argv = process.argv.slice(2)) {
   for (const f of diff.files) if (isDoc(f.path)) docChanges.set(f.path, docChange(repoDir, diff.mergeBase, head, f.path));
 
   let overrideActor = args["override-actor"] ?? null;
+  let overrideAt = args["override-at"] ?? null;
+  let headArrivedAt = args["head-arrived-at"] ?? null;
+  let overrideError = null;
   if (!overrideActor && policy.override?.label && labels.includes(policy.override.label)) {
-    overrideActor = await labelActor(process.env.GITHUB_REPOSITORY, prNumber, policy.override.label, process.env.GITHUB_TOKEN);
+    const la = await labelActor(process.env.GITHUB_REPOSITORY, prNumber, policy.override.label, process.env.GITHUB_TOKEN);
+    const ha = await headArrival(process.env.GITHUB_REPOSITORY, pr?.head?.sha ?? head, process.env.GITHUB_TOKEN);
+    overrideError = la.error ?? ha.error ?? null;
+    overrideActor = la.actor ?? null;
+    overrideAt = la.at ?? null;
+    headArrivedAt = ha.at ?? null;
   }
 
-  const result = evaluate(policy, { files: diff.files, lines: diff.lines, docChanges, declaration: parseDeclaration(body), labels, prNumber, overrideActor });
+  const result = evaluate(policy, { files: diff.files, lines: diff.lines, docChanges, declaration: parseDeclaration(body), labels, prNumber, overrideActor, overrideAt, headArrivedAt, overrideError });
 
   const out = [];
   out.push(`doc-gate ${ENGINE_VERSION} · ${policy.repository} · ${diff.files.length} ملفاً متغيّراً`);

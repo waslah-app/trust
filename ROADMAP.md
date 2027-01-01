@@ -23,6 +23,7 @@
 
 ## السجلّ
 
+- 2027-01-01 · بوّابة (Trust، doc-gate 1.1.0، الخطوة 2 من 2) · **نسخُ بايتاتِ المحرّك**: `doc-gate.mjs` و`doc-gate.test.mjs` و`ENGINE.sha256` من Core main بايتًا ببايت (`bf4aa77b…`)، و`policy.json` بـ`engineVersion: 1.1.0` وحدَه (`55c4dc3b…`)، وكلتاهما معتمدةٌ في #150. `node --test tools/doc-gate/` 148/148. يُغلِقُ CodeQL #1 إن أكّدَه تحليلُ main.
 - 2027-01-01 · بوّابة (Trust، doc-gate 1.1.0، الخطوة 1 من 2) · **اعتمادُ بصماتِ المحرّكِ سلفاً**: يُضافُ إلى `verifier` في `tools/doc-gate/WORKFLOW_PINS.json` بصمةُ `doc-gate.mjs` 1.1.0 (`bf4aa77b…`، sha256 الملفِّ على core main) وبصمةُ `policy.json` بـ`engineVersion: 1.1.0` وحدَه (`55c4dc3b…`)، بجانبِ القديمتين. لا ملفَّ بوّابةٍ يتغيّر. الخطوةُ 2 تنسخُ المحرّكَ وتُغلِقُ CodeQL #1.
 - 2027-01-01 · حوكمة (Trust، CodeQL، الجولة 13 المرحلة C) · **سجلّ فرز CodeQL**: `docs/governance/CODEQL_TRIAGE_2027-01-01.md` يحكم على الإنذارات الستة المفتوحة (كلها في `tools/doc-gate/`) بعد قراءة الشيفرة: صحيح 1 (#1 `js/regex-injection`، يُغلق بنسخ المحرك 1.1.0 من Core بعد core#216)، وإيجابي كاذب 5 (#2، #5، #6، #7، #8) تُرفض عبر الواجهة بتعليق يحيل إلى السجلّ. لا تغيير في الشيفرة.
 - 2026-12-30 · حوكمة (Trust، الفاحص 1.5.0، خطوة 2/2) · **تنفيذ الفاحص 1.5.0**: يغيّر `integrity.mjs` و`integrity.test.mjs` و`INTEGRITY.sha256` و`doc-gate-integrity.yml` إلى البصمات المعتمدة في #146: الحكم ببصمات الفرع الافتراضي دائمًا، وfence لكل حكم، ونشر مزدوج اختياري باسم `doc-gate-verdict`، وقواعد ساكنة لسير الفاحص. README: سطران عن check runs المعلّقة وحدود الاختبار الساكن. لا تغيير في الـruleset ولا الصلاحيات؛ لا `id-token`.
