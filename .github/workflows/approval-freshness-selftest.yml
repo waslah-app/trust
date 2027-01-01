@@ -1,0 +1,22 @@
+# Self-test of approval-freshness.yml (DIR-2026-12-27-09 §3): runs the workflow's own `run:` block against a mocked
+# `gh` (.github/approval-freshness-selftest.sh). Runs only when the check or its self-test changes. Not required.
+name: approval-freshness-selftest
+on:
+  pull_request:
+    paths:
+      - .github/workflows/approval-freshness.yml
+      - .github/workflows/approval-freshness-selftest.yml
+      - .github/approval-freshness-selftest.sh
+permissions: {}
+jobs:
+  approval-freshness-selftest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verdicts of the approval-freshness run block (10 cases)
+        run: bash .github/approval-freshness-selftest.sh .github/workflows/approval-freshness.yml
