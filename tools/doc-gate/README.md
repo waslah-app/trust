@@ -3,6 +3,8 @@
 > **القاعدة الحاكمة:** لا عمل يُدفع ولا يُدمج دون تحديث وثائقه في الدفعة نفسها.
 > **المرجع الملزم:** [`uxxxug/wasla-core · docs/governance/DOCUMENTATION_RULE.md`](https://github.com/uxxxug/wasla-core/blob/main/docs/governance/DOCUMENTATION_RULE.md)
 > **الإصدار:** المحرك `1.0.0` — بصمته في `ENGINE.sha256` ومطابقة حرفياً في Core وMarket وMove Pro وTrust.
+>
+> **ترقيةُ 1.1.0، الخطوة 1 من 2 (2027-01-01):** `verifier` يعتمدُ سلفاً بايتاتِ `doc-gate.mjs` 1.1.0 من Core (core#215/#216، `bf4aa77b…`) وبصمةَ `policy.json` بعدَ تغييرِ `engineVersion` وحدَه إلى `1.1.0` (`55c4dc3b…`)، بجانبِ القديمتين. الخطوةُ 2 تغيّرُ الملفّاتِ إليها، وتُغلِقُ CodeQL #1 (`js/regex-injection` في `doc-gate.mjs:234`).
 
 هذا المجلد هو آلية الإنفاذ المحلية للقاعدة في هذا المستودع. لا يعتمد على حسن نية المنفذ: الدمج إلى
 الفرع الافتراضي ممنوع ما لم ينجح الفحص `doc-gate` على آخر commit في الطلب.
