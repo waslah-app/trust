@@ -217,6 +217,14 @@ describe.skipIf(!DATABASE_URL)("trust_outbox_requeue integrity and the outbox op
     await expect.poll(() => posted.includes(a.event_id), { timeout: 5000, interval: 100 }).toBe(true);
     await writeTrustOutbox(pc(), [b]);
     await expect.poll(() => posted.includes(b.event_id), { timeout: 5000, interval: 100 }).toBe(true);
+    // وصولُ الطلبِ إلى المستقبِل لا يعني أنّ الدورَ انتهى: الحلقةُ تُثبِتُ التسليمَ بعدَ الردّ ثمّ تسجّلُ الدور (trust#136).
+    // انتظارٌ مشروطٌ محدود: حالةٌ معلومة (آخرُ دورٍ ناجح ولا صادرَ معلّق)، حدٌّ أقصى 5 ثوانٍ، ثمّ فشلٌ صريحٌ بآخرِ قيمة.
+    const settled = async () => {
+      const h = await fetch(`http://127.0.0.1:${port}/healthz`);
+      const s = (await (await fetch(`http://127.0.0.1:${port}/status`)).json()) as { status?: { pending?: number } };
+      return { healthz: h.status, pending: s.status?.pending };
+    };
+    await expect.poll(settled, { timeout: 5000, interval: 100 }).toEqual({ healthz: 200, pending: 0 });
 
     const health = await fetch(`http://127.0.0.1:${port}/healthz`);
     expect(health.status).toBe(200);
