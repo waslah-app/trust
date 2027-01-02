@@ -22,7 +22,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 
-export const ENGINE_VERSION = "1.1.0";
+export const ENGINE_VERSION = "1.1.1";
 
 // ───────────────────────────── helpers ─────────────────────────────
 
@@ -231,9 +231,8 @@ export function evaluate(policy, ctx) {
     const approvers = ov.approvers ?? [];
     const ledgerChanged = ctx.files.some((f) => f.path === ov.ledger);
     const entry = (ctx.docChanges.get(ov.ledger)?.addedLines ?? []).join("\n");
-    // CodeQL js/regex-injection (#2): only a positive integer may reach the pattern.
-    const prDigits = /^[1-9][0-9]*$/.test(String(ctx.prNumber ?? "")) ? String(ctx.prNumber) : null;
-    const mentionsPr = prDigits !== null && new RegExp(`#${prDigits}(?![0-9])`).test(entry);
+    // CodeQL js/regex-injection (#2, and #18 on 1.1.0): 1.1.1 builds no pattern from input at all.
+    const mentionsPr = mentionsPrNumber(entry, ctx.prNumber);
     if (ctx.overrideError) {
       errors.push(`تعذّر التحقق من واضع الوسم \`${ov.label}\`: ${ctx.overrideError} — رفضٌ مغلق.`);
     } else if (!ctx.overrideActor || !approvers.includes(ctx.overrideActor)) {
@@ -353,6 +352,30 @@ function parseArgs(argv) {
   return a;
 }
 
+/**
+ * 1.1.1: true when `text` names `#<pr>` and the next character is not a digit (`#7` matches, `#70` does not).
+ * Plain string search — no RegExp is built from input. A `pr` that is not a positive integer never matches.
+ */
+export function mentionsPrNumber(text, pr) {
+  const digits = String(pr ?? "");
+  if (!/^[1-9][0-9]*$/.test(digits)) return false;
+  const needle = `#${digits}`;
+  const hay = String(text ?? "");
+  for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + 1)) {
+    const next = hay.charCodeAt(i + needle.length);
+    if (!(next >= 48 && next <= 57)) return true;
+  }
+  return false;
+}
+
+/** 1.1.1: the only origin the engine sends its token to. A `Link: rel="next"` elsewhere is refused. */
+export const GITHUB_API_ORIGIN = "https://api.github.com";
+export function isGitHubApiUrl(url) {
+  let u;
+  try { u = new URL(String(url)); } catch { return false; }
+  return u.origin === GITHUB_API_ORIGIN && u.username === "" && u.password === "";
+}
+
 /** 1.1.0: أقصى صفحاتٍ تُقرأ (100 حدثٍ لكلٍّ). تجاوزُها رفضٌ صريحٌ لا قراءةٌ جزئيّة. */
 export const MAX_EVENT_PAGES = 50;
 
@@ -375,6 +398,7 @@ export async function fetchAllPages(url, token, fetchImpl = fetch, maxPages = MA
   let next = url;
   for (let page = 0; next; page++) {
     if (page >= maxPages) return { error: `أكثر من ${maxPages} صفحة — لا قراءة جزئية` };
+    if (!isGitHubApiUrl(next)) return { error: `رابط خارج ${GITHUB_API_ORIGIN} — لا يُرسل الرمز` };
     const res = await fetchImpl(next, { headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" } });
     if (!res.ok) return { error: `HTTP ${res.status}` };
     const body = await res.json();

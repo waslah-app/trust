@@ -11,7 +11,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, existsSync
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseDeclaration, meaningfulWords, globToRegExp, evaluate, ENGINE_VERSION, fetchAllPages, labelActor, MAX_EVENT_PAGES } from "./doc-gate.mjs";
+import { parseDeclaration, meaningfulWords, globToRegExp, evaluate, ENGINE_VERSION, fetchAllPages, labelActor, MAX_EVENT_PAGES, mentionsPrNumber, isGitHubApiUrl } from "./doc-gate.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ENGINE = join(HERE, "doc-gate.mjs");
@@ -222,7 +222,7 @@ function fakeGitHub(pages) {
   const impl = async (url) => {
     calls.push(url);
     const i = Number(new URL(url).searchParams.get("page") ?? "1") - 1;
-    const link = i + 1 < pages.length ? `<https://api.github.test/x?per_page=100&page=${i + 2}>; rel="next"` : null;
+    const link = i + 1 < pages.length ? `<https://api.github.com/x?per_page=100&page=${i + 2}>; rel="next"` : null;
     return { ok: true, status: 200, json: async () => pages[i], headers: { get: (h) => (h.toLowerCase() === "link" ? link : null) } };
   };
   return { impl, calls };
@@ -244,13 +244,47 @@ test("1.1.0: the label actor is the LAST labelled event across every page, not t
 test("1.1.0: more pages than MAX_EVENT_PAGES is an explicit refusal, not a partial read", async () => {
   const pages = Array.from({ length: MAX_EVENT_PAGES + 1 }, () => filler(100));
   const { impl } = fakeGitHub(pages);
-  const r = await fetchAllPages("https://api.github.test/x?per_page=100&page=1", "t", impl);
+  const r = await fetchAllPages("https://api.github.com/x?per_page=100&page=1", "t", impl);
   assert.ok(r.error && !r.items, JSON.stringify(r).slice(0, 200));
 });
 
 test("1.1.0: a failed page is an error, never an empty list", async () => {
   const impl = async () => ({ ok: false, status: 502, json: async () => ({}), headers: { get: () => null } });
   assert.deepEqual(await labelActor("o/r", 7, "doc-gate-override", "t", impl), { error: "HTTP 502" });
+});
+
+// ── 1.1.1: no token leaves api.github.com; no pattern is built from input ──
+test("1.1.1: a Link: rel=next to another host is refused before the token is sent", async () => {
+  const calls = [];
+  const impl = async (url, init) => {
+    calls.push({ url, auth: init?.headers?.authorization });
+    return { ok: true, status: 200, json: async () => [], headers: { get: (h) => (h.toLowerCase() === "link" ? '<https://evil.example/x?page=2>; rel="next"' : null) } };
+  };
+  const r = await fetchAllPages("https://api.github.com/x?per_page=100&page=1", "t", impl);
+  assert.ok(r.error && !r.items, JSON.stringify(r));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://api.github.com/x?per_page=100&page=1");
+});
+
+test("1.1.1: a first URL outside api.github.com is refused with no request at all", async () => {
+  let called = 0;
+  const impl = async () => { called++; return { ok: true, status: 200, json: async () => [], headers: { get: () => null } }; };
+  for (const u of ["http://api.github.com/x", "https://api.github.com.evil.example/x", "https://user:pw@api.github.com/x", "https://api.github.com:8443/x", "not a url"]) {
+    const r = await fetchAllPages(u, "t", impl);
+    assert.ok(r.error, u);
+  }
+  assert.equal(called, 0);
+  assert.equal(isGitHubApiUrl("https://api.github.com/repos/o/r/issues/7/events?per_page=100"), true);
+});
+
+test("1.1.1: mentionsPrNumber matches #7 but not #70, and never a non-integer", () => {
+  assert.equal(mentionsPrNumber("- PR #7 — approved", 7), true);
+  assert.equal(mentionsPrNumber("- PR #7.", "7"), true);
+  assert.equal(mentionsPrNumber("- PR #70 — approved", 7), false);
+  assert.equal(mentionsPrNumber("#70 and later #7", 7), true);
+  assert.equal(mentionsPrNumber("- PR #8", "\\d+"), false);
+  assert.equal(mentionsPrNumber("- PR #8", "0"), false);
+  assert.equal(mentionsPrNumber("- PR #8", null), false);
 });
 
 // ── rejected ─────────────────────────────────────────────────────────
