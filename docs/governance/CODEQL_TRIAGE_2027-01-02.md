@@ -31,6 +31,21 @@ next = nextLink(res.headers?.get?.("link"));   // أي رابط، بلا فحص 
 | [10](https://github.com/waslah-app/trust/security/code-scanning/10) | `js/file-access-to-http` | `doc-gate.mjs:378` | **صحيح، منخفض** | المسبار أعلاه: الرمز يُرسل إلى مضيف الصفحة التالية أيًّا كان. الخطورة منخفضة لأن الترويسة تأتي من GitHub عبر TLS. 1.1.1: `if (!isGitHubApiUrl(next)) return { error: ... };` (:401) قبل `fetchImpl` (:402)، و`isGitHubApiUrl` يشترط `origin === "https://api.github.com"` بلا بيانات دخول. | لا رفض على 1.1.0. إن بقي الإنذار على 1.1.1 (مصدر البيانات ملف الحدث)، يُرفض `false positive` بالدليل: الأصل مفحوص قبل كل طلب. |
 | [11](https://github.com/waslah-app/trust/security/code-scanning/11) | `js/file-access-to-http` | `doc-gate.mjs:401` | إيجابي كاذب | `headArrival` يبني الرابط حرفيًا: ``fetchImpl(`https://api.github.com/repos/${repo}/commits/${head}/check-suites?per_page=100`, ...)`` (:425 في 1.1.1). المضيف ثابت، و`GET` فقط، ولا يُرسل محتوى ملف. | رفض `false positive` إن بقي على 1.1.1. |
 
+
+## نتيجة التحليل على رأس 1.1.1 (FACT، 2027-01-02)
+
+قراءة `code-scanning/alerts/<n>/instances` بعد تحليل CodeQL للرأس `fa6991ee`:
+
+| # | المرجع | الحالة | الموضع |
+| --- | --- | --- | --- |
+| [9](https://github.com/waslah-app/trust/security/code-scanning/9) | `refs/pull/151/merge` @ `c66ebc75` | `fixed` | `doc-gate.mjs:236` |
+| [10](https://github.com/waslah-app/trust/security/code-scanning/10) | `refs/pull/151/merge` @ `8ca48700` | `open` | `doc-gate.mjs:402` |
+| [11](https://github.com/waslah-app/trust/security/code-scanning/11) | `refs/pull/151/merge` @ `8ca48700` | `open` | `doc-gate.mjs:425` |
+
+- `js/regex-injection` (#9) أُغلق على 1.1.1 (`fixed`). حذف `RegExp` يكفي.
+- `js/file-access-to-http` (#10، #11) باقيان. كما توقّع هذا السجل: المحلِّل يتتبّع بيانات ملف الحدث إلى `fetchImpl` ولا يعدّ `isGitHubApiUrl` حارسًا.
+- القرار: يُرفض كلٌّ منهما `false positive` مع إحالة إلى هذا الملف. السبب: السطر `:402` لا يُنفَّذ إلا بعد `isGitHubApiUrl(next)` (الأصل `https://api.github.com` حصرًا)، والسطر `:425` رابطه حرفي على المضيف نفسه. نصّ الرفض يحيل إلى هذا القسم.
+
 ## ما بقي
 
 - يُسجَّل هنا بعد تحليل CodeQL للرأس النهائي: أي إنذار أُغلق آليًا، وأيها رُفض، مع رقم الرفض. **NOT VERIFIED** حتى ذلك الحين.
